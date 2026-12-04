@@ -67,6 +67,31 @@ EFFECTS = {
     "wall_bounce": Tone(0.21, 236, 504, 0.56, 0.41, layers=(
         (0.0, 0.64, Tone(0.08, 144, 61, 0.89, grit=0.65)),
     )),
+    "super_dash": Tone(0.23, 150, 420, 0.47, 0.41, layers=(
+        (0.036, 0.42, Tone(0.16, 455, 290, 0.42)),
+    )),
+    "coyote_jump": Tone(0.12, 228, 381, 0.27, 0.29),
+    "neutral_jump": Tone(0.11, 193, 326, 0.51, 0.28, grit=0.16),
+    "charge_launch": Tone(0.28, 125, 76, 0.85, 0.42, grit=0.53, layers=(
+        (0.036, 0.55, Tone(0.23, 257, 509, 0.42)),
+    )),
+    "memo": Tone(0.22, 411, 355, 0.49, 0.36, layers=(
+        (0.09, 0.55, Tone(0.23, 574, 489, 0.35)),
+    )),
+    "relic": Tone(0.25, 311, 311, 0.68, 0.38, layers=(
+        (0.04, 0.62, Tone(0.23, 622, 622, 0.33)),
+        (0.13, 0.37, Tone(0.24, 783, 783, 0.23)),
+    )),
+    "core": Tone(0.47, 147, 196, 0.52, 0.45, layers=(
+        (0.085, 0.62, Tone(0.44, 349, 392, 0.29)),
+        (0.19, 0.47, Tone(0.42, 587, 587, 0.36)),
+    )),
+    "archive_complete": Tone(1.3, 131, 131, 0.33, 0.43, layers=(
+        (0.09, 0.47, Tone(0.87, 196, 196, 0.22)),
+        (0.25, 0.54, Tone(1.04, 261, 261, 0.33)),
+        (0.43, 0.61, Tone(1.10, 330, 330, 0.35)),
+        (0.63, 0.48, Tone(0.94, 524, 524, 0.21)),
+    )),
     "echo": Tone(0.13, 616, 470, 0.39, 0.53, tuple(tick / TICK_HZ for tick in ECHO_PULSE_TICKS)),
     "focus": Tone(0.045, 394, 299, 0.18, 0.12),
     "page": Tone(0.058, 322, 235, 0.18, 0.12),
@@ -135,6 +160,8 @@ class CueTracker:
         cursor = game.settings_index if game.mode == "settings" else game.selection
         self._previous = (game.mode, cursor, game.story_index)
         cues = dict.fromkeys(game.audio_events)
+        if "coyote_jump" in cues:
+            cues.pop("jump", None)
         if mode == game.mode and mode in {"select", "settings"} and index != cursor:
             cues["focus"] = None
         if mode == game.mode == "log" and page != game.story_index:

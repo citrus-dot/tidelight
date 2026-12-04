@@ -18,7 +18,7 @@ else:
     import fcntl
 
 from .bindings import ACTION_LABELS, CANCEL_KEY, binding_error, decode_bindings, key_name, keys_for
-from .story import CHAPTERS, CHART_ROWS, ENDING, HIDDEN_ENDING, ROOMS, Dialogue, RoomSpec
+from .story import CHAPTERS, CHART_ROWS, ENDING, HIDDEN_ENDING, ORIGINAL_ROOMS, ROOMS, Dialogue, RoomSpec
 from .world import DeathPose, World
 
 if TYPE_CHECKING:
@@ -26,19 +26,38 @@ if TYPE_CHECKING:
 
 
 MAIN_ROOMS = tuple(room for room in ROOMS if not room.optional)
-ADVANCED_ROOMS = tuple(room for room in ROOMS if room.advanced)
-_TECHNIQUE_NAMES = {"hyper_dash": "hyper", "wave_dash": "wave", "wall_bounce": "wall bounce"}
-TECHNIQUES = frozenset(_TECHNIQUE_NAMES)
+ADVANCED_ROOMS = tuple(room for room in ORIGINAL_ROOMS if room.advanced)
+EXPEDITION_ROOMS = tuple(room for room in ROOMS if room.advanced and room.track != "pressure")
+_TRAINING_AND_TRIALS = (*ADVANCED_ROOMS, *EXPEDITION_ROOMS)
+_TECHNIQUE_NAMES = {
+    "hyper_dash": "hyper", "wave_dash": "wave", "wall_bounce": "wall bounce",
+    "coyote_jump": "coyote", "neutral_jump": "neutral", "super_dash": "super", "charge_launch": "charge",
+}
+TECHNIQUES = frozenset(("hyper_dash", "wave_dash", "wall_bounce"))
 COURSE_ENTRY = "service"
 COURSE_FINAL = "surge-lock"
-_COURSE_NEXT = {room.id: next_room for room, next_room in zip(ADVANCED_ROOMS, ADVANCED_ROOMS[1:])}
-_COURSE_PATH = (COURSE_ENTRY, *(room.id for room in ADVANCED_ROOMS))
+_COURSE_NEXT = {room.id: next_room for room, next_room in zip(_TRAINING_AND_TRIALS, _TRAINING_AND_TRIALS[1:])}
+_COURSE_PATH = (COURSE_ENTRY, *(room.id for room in _TRAINING_AND_TRIALS))
 _COURSE_REQUIREMENTS = dict(zip(_COURSE_PATH[1:], _COURSE_PATH))
+_REQUIRED_MOVES = {
+    COURSE_FINAL: TECHNIQUES,
+    "lip-work": frozenset({"coyote_jump"}),
+    "still-wall": frozenset({"neutral_jump"}),
+    "keel-arc": frozenset({"super_dash", "charge_launch"}),
+    "shear-garden": frozenset({"wave_dash", "wall_bounce"}),
+    "abyss-crown": frozenset({"coyote_jump", "charge_launch", "wall_bounce"}),
+    "hadal-engine": frozenset({"super_dash", "wave_dash", "wall_bounce"}),
+}
 ROOM_BY_ID = {room.id: room for room in ROOMS}
 ROOM_INDEX = {room.id: index for index, room in enumerate(ROOMS)}
 _CHART_POSITIONS = {room.id: (row, column) for row, rooms in enumerate(CHART_ROWS)
                     for column, room in enumerate(rooms)}
 HIDDEN_RELAYS = frozenset(room.branch for room in ROOMS if room.branch)
+_STORY_RELAYS = frozenset(room.branch for room in MAIN_ROOMS if room.branch)
+FRAGMENT_ROOMS = frozenset(room.id for room in ORIGINAL_ROOMS if not room.advanced)
+ARCHIVE_ITEMS = {f"{room.id}:{item.kind}": item for room in ROOMS for item in room.items}
+HADAL_KEYS = frozenset(("dry-dock:core", "blind-pocket:core"))
+_KEYED_TRIALS = frozenset(("abyss-crown", "hadal-engine"))
 TRIAL_FRAGMENTS = 8
 SAVE_VERSION = 1
 TRANSITION_DURATIONS = {"room": 14, "resume": 8, "menu": 9}
@@ -70,6 +89,7 @@ class Progress:
     current: str = "dock"
     cleared: set[str] = field(default_factory=set)
     fragments: set[str] = field(default_factory=set)
+    collectibles: set[str] = field(default_factory=set)
     logs: set[str] = field(default_factory=set)
     secrets: set[str] = field(default_factory=set)
     briefings: set[str] = field(default_factory=set)
@@ -91,11 +111,11 @@ class Progress:
         if current in ROOM_BY_ID and not ROOM_BY_ID[current].optional:
             result.current = current
 
-        for name in ("cleared", "fragments", "logs", "secrets", "briefings"):
+        for name in _DISCOVERIES:
             values = data.get(name, [])
             if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
                 raise ValueError(f"Invalid {name} in save")
-            known = HIDDEN_RELAYS if name == "secrets" else ROOM_BY_ID
+            known = _DISCOVERY_KEYS.get(name, ROOM_BY_ID)
             setattr(result, name, set(values).intersection(known))
 
         best = data.get("best", {})
@@ -117,6 +137,7 @@ class Progress:
             "current": self.current,
             "cleared": sorted(self.cleared),
             "fragments": sorted(self.fragments),
+            "collectibles": sorted(self.collectibles),
             "logs": sorted(self.logs),
             "secrets": sorted(self.secrets),
             "briefings": sorted(self.briefings),
@@ -138,7 +159,8 @@ def default_save_path() -> Path:
 
 
 _SAVE_SCALARS = ("current", "assist", "reduced_motion", "muted")
-_DISCOVERIES = ("cleared", "fragments", "logs", "secrets", "briefings")
+_DISCOVERIES = ("cleared", "fragments", "collectibles", "logs", "secrets", "briefings")
+_DISCOVERY_KEYS = {"secrets": HIDDEN_RELAYS, "collectibles": ARCHIVE_ITEMS, "fragments": FRAGMENT_ROOMS}
 
 
 def _saved_scalars(progress: Progress) -> dict[str, str | bool]:
@@ -267,8 +289,9 @@ def load_room(room: RoomSpec | str) -> World:
     world = World.from_text(files("tidelight").joinpath("data", filename).read_text(encoding="utf-8"))
     world.responsive_input = True
     world.advanced_moves = True
-    if room_id == COURSE_FINAL:
-        world.required_techniques = TECHNIQUES
+    world.neutral_jumps = True
+    world.super_dashes = True
+    world.required_techniques = _REQUIRED_MOVES.get(room_id, frozenset())
     return world
 
 
@@ -279,6 +302,7 @@ class CampaignGame:
     rooms = ROOMS
     chapters = CHAPTERS
     death_duration = 34
+    collection_total = len(FRAGMENT_ROOMS) + len(ARCHIVE_ITEMS)
 
     def __init__(self, save: SaveFile | None = None) -> None:
         self.save = save
@@ -308,6 +332,7 @@ class CampaignGame:
         self._message_ticks = 0
         self._return_room = ""
         self._story_return = "play"
+        self._archive_return = "title"
         self._selection_return = "title"
         self._settings_return = "title"
         self._resume_actions: frozenset[str] = frozenset()
@@ -366,6 +391,18 @@ class CampaignGame:
         return bool(self.progress.cleared or self.progress.briefings)
 
     @property
+    def collection_count(self) -> int:
+        return len(self.progress.fragments & FRAGMENT_ROOMS) + len(self.progress.collectibles & ARCHIVE_ITEMS.keys())
+
+    @property
+    def collection_complete(self) -> bool:
+        return self.collection_count == self.collection_total
+
+    @property
+    def using_archive(self) -> bool:
+        return self.mode == "log" and self.story_heading == "Signal Archive"
+
+    @property
     def resume_id(self) -> str:
         if self.is_unlocked(self.progress.current):
             return self.progress.current
@@ -380,14 +417,28 @@ class CampaignGame:
                 stage.id in self.progress.cleared for stage in MAIN_ROOMS
             )
         if room.advanced:
-            return _COURSE_REQUIREMENTS[room_id] in self.progress.cleared
+            return (_COURSE_REQUIREMENTS[room_id] in self.progress.cleared
+                    and (room_id not in _KEYED_TRIALS or HADAL_KEYS <= self.progress.collectibles))
         if room.secret:
             return room_id in self.progress.secrets
         return all(stage.id in self.progress.cleared for stage in MAIN_ROOMS[:ROOM_INDEX[room_id]])
 
+    def lock_hint(self, room_id: str) -> str:
+        if room_id == "overpressure":
+            return "Clear the main route and find 8 fragments."
+        if room_id in _KEYED_TRIALS and not HADAL_KEYS <= self.progress.collectibles:
+            count = len(HADAL_KEYS & self.progress.collectibles)
+            return f"Find both hidden seal cores ({count}/2)."
+        if prerequisite := _COURSE_REQUIREMENTS.get(room_id):
+            return f"Clear {ROOM_BY_ID[prerequisite].title} first."
+        if ROOM_BY_ID[room_id].secret:
+            return "Trace a hidden return lead in the station."
+        return "Clear the preceding room to chart this dive."
+
     @property
     def next_advanced_room(self) -> RoomSpec | None:
-        return _COURSE_NEXT.get(self.room.id)
+        next_room = _COURSE_NEXT.get(self.room.id)
+        return next_room if next_room and self.is_unlocked(next_room.id) else None
 
     @property
     def attempt_moves(self) -> set[str]:
@@ -462,6 +513,9 @@ class CampaignGame:
                 (col, row) for row, line in enumerate(self.world.tiles)
                 for col, tile in enumerate(line) if tile == "*"
             )
+        for item in self.room.items:
+            if f"{room_id}:{item.kind}" in self.progress.collectibles:
+                self.world.collected_pickups[item.kind].update(self.world.pickup_positions[item.kind])
         self._transition("play", "room")
         self._message_ticks = 0
         if not self.room.optional and self.progress.current != room_id:
@@ -499,7 +553,16 @@ class CampaignGame:
         )
         if self.progress.hidden_ending:
             pages += (("NEREID-3", "We received your roll call. There are six of us."),)
-        self._show_story("Signal Archive", pages or (("ARCHIVE", "No terminal recordings recovered."),), after=self.mode)
+        pages += tuple((item.title.upper(), item.note) for key, item in ARCHIVE_ITEMS.items()
+                       if key in self.progress.collectibles)
+        count = f"{self.collection_count}/{self.collection_total} pieces recovered."
+        clue = "Trace spare return lines to find the two seals." if not self.collection_complete else "The full recording is ready to replay."
+        self._show_story("Signal Archive", (("ARCHIVE", f"{count} {clue}"), *pages), after=self.mode)
+
+    def _show_archive_reward(self) -> None:
+        self._archive_return = self.mode
+        self.audio_events += ("archive_complete",)
+        self._transition("archive_complete")
 
     def _finish_room(self) -> None:
         if self.room.id == COURSE_ENTRY and not self.is_unlocked(ADVANCED_ROOMS[0].id):
@@ -510,7 +573,7 @@ class CampaignGame:
         if not self._assisted_attempt and (previous is None or ticks < previous):
             self.progress.best[self.room.id] = ticks
         if self.room.id == MAIN_ROOMS[-1].id:
-            hidden = HIDDEN_RELAYS.issubset(self.progress.cleared)
+            hidden = _STORY_RELAYS.issubset(self.progress.cleared)
             self.progress.hidden_ending |= hidden
             heading = "A Reply in the Dark" if hidden else "A Light for the Lost"
             self._show_story(heading, HIDDEN_ENDING if hidden else ENDING, after="win")
@@ -557,12 +620,11 @@ class CampaignGame:
             self.mode = "death"
             return
 
-        if "fragment" in self.world.events and self.room.id not in self.progress.fragments:
-            self.progress.fragments.add(self.room.id)
-            self._persist()
-            self._announce("Signal fragment recovered.")
+        was_complete = self.collection_complete
+        self._collect_room_items()
         if "beacon_locked" in self.world.events:
-            missing = ", ".join(name for move, name in _TECHNIQUE_NAMES.items() if move not in self.attempt_moves)
+            missing = ", ".join(name for move, name in _TECHNIQUE_NAMES.items()
+                                if move in self.world.required_techniques - self.attempt_moves)
             self._announce(f"Beacon waiting for {missing}.")
         if self.world.won:
             self._finish_room()
@@ -575,6 +637,22 @@ class CampaignGame:
             self.progress.logs.add(self.room.id)
             self._persist()
             self._show_story("Recovered Transmission", self.room.terminal)
+        if self.collection_complete and not was_complete:
+            self._show_archive_reward()
+
+    def _collect_room_items(self) -> None:
+        picked = []
+        if "fragment" in self.audio_events and self.room.id not in self.progress.fragments:
+            self.progress.fragments.add(self.room.id)
+            picked.append("Signal fragment")
+        for item in self.room.items:
+            key = f"{self.room.id}:{item.kind}"
+            if item.kind in self.audio_events and key not in self.progress.collectibles:
+                self.progress.collectibles.add(key)
+                picked.append(item.title)
+        if picked:
+            self._persist()
+            self._announce(f"{', '.join(picked)} recovered.")
 
     def _advance_death(self, pressed: Collection[str]) -> None:
         if "back" in pressed:
@@ -611,8 +689,16 @@ class CampaignGame:
             self._advance_death(pressed)
         elif self.mode == "settings":
             self._settings_step(pressed)
+        elif self.mode == "archive_complete":
+            if "back" in pressed or "start" in pressed:
+                if self._archive_return == "play":
+                    self._resume(pressed)
+                else:
+                    self._transition(self._archive_return)
         elif self.mode == "log":
-            if "back" in pressed:
+            if "journal" in pressed and self.using_archive and self.collection_complete:
+                self._show_archive_reward()
+            elif "back" in pressed:
                 self._close_story(pressed)
             elif "start" in pressed or "interact" in pressed:
                 if self.story_index + 1 == len(self.story):
@@ -628,11 +714,7 @@ class CampaignGame:
                     self._return_room = ""
                     self._enter(chosen)
                 else:
-                    prerequisite = _COURSE_REQUIREMENTS.get(chosen)
-                    if prerequisite is None:
-                        self._announce("Signal locked. Clear earlier rooms or recover clues.")
-                    else:
-                        self._announce(f"Clear {ROOM_BY_ID[prerequisite].title} to open this drill.")
+                    self._announce(self.lock_hint(chosen))
             else:
                 self.selection = chart_step(
                     self.selection,

@@ -3,7 +3,7 @@
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from math import ceil, floor, hypot, sqrt
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 
 TILE_SIZE = 8
@@ -33,20 +33,30 @@ DASH_FREEZE_TICKS = 2
 DASH_COOLDOWN_TICKS = 12
 DASH_EXIT_SPEED_X = 105.0
 DASH_EXIT_SPEED_Y = 95.0
-ADVANCED_WINDOW_TICKS = 6
+ADVANCED_WINDOW_TICKS = 8
+SHORT_TAKEOFF_WINDOW_TICKS = 6
 ADVANCED_LOCK_TICKS = 8
 WALL_BOUNCE_REACH = 3.0
 ADVANCED_SPEEDS = {
     "hyper_dash": (245.0, 157.0),
     "wave_dash": (235.0, 193.0),
     "wall_bounce": (162.0, 292.0),
+    "super_dash": (255.0, 237.0),
 }
+CHARGE_RIG_TICKS = 12
+CHARGE_LAUNCH_SPEED_X = 310.0
+CHARGE_LAUNCH_SPEED_Y = 144.0
+CHARGE_LAUNCH_LOCK_TICKS = 14
 
 WALL_REACH = 1.0
 WALL_SLIDE_SPEED = 49.0
 WALL_JUMP_SPEED_X = 155.0
 WALL_JUMP_SPEED_Y = 220.0
 WALL_JUMP_LOCK_TICKS = 7
+NEUTRAL_JUMP_REACH = 2.0
+NEUTRAL_JUMP_SPEED_X = 90.0
+NEUTRAL_JUMP_SPEED_Y = 213.0
+NEUTRAL_JUMP_LOCK_TICKS = 2
 CLIMB_SPEED = 53.0
 MAX_ENERGY = 300
 GROUND_PROBE = 0.05
@@ -60,6 +70,7 @@ INTERACT_REACH = TILE_SIZE
 ECHO_TICKS = 72
 ECHO_PULSE_TICKS = (0, 16, 32)
 CORNER_CLEARANCE = 2
+PICKUP_TILES = {"r": "relic", "m": "memo", "a": "core"}
 
 Cell = tuple[int, int]
 Interaction = tuple[str, Cell]
@@ -124,12 +135,14 @@ class World:
         # Campaign rooms opt in. The classroom demo keeps its original movement rules.
         self.responsive_input = False
         self.advanced_moves = False
+        self.super_dashes = False
+        self.neutral_jumps = False
         self.required_techniques: frozenset[str] = frozenset()
         self.broken: set[Cell] = set()
         starts: list[tuple[int, int]] = []
         beacons: list[tuple[int, int]] = []
         self._hazards: list[tuple[int, int]] = []
-        features: dict[str, set[Cell]] = {tile: set() for tile in "UJE*L?!"}
+        features: dict[str, set[Cell]] = {tile: set() for tile in (*"UJE*L?!Q", *PICKUP_TILES)}
         for row, tiles_row in enumerate(tiles):
             for column, tile in enumerate(tiles_row):
                 position = column * TILE_SIZE, row * TILE_SIZE
@@ -165,6 +178,8 @@ class World:
         self._logs = features["L"]
         self._secrets = features["?"]
         self._echoes = features["!"]
+        self._charge_rigs = features["Q"]
+        self.pickup_positions = {kind: frozenset(features[tile]) for tile, kind in PICKUP_TILES.items()}
         self.reset()
 
     @classmethod
@@ -203,6 +218,16 @@ class World:
     def near_echo(self) -> bool:
         return self.near_echo_at is not None
 
+    @property
+    def near_charge_at(self) -> Cell | None:
+        if self.player.grounded:
+            return self._nearest_interaction(self._charge_rigs, padding=0)
+        return None
+
+    @property
+    def near_charge(self) -> bool:
+        return self.near_charge_at is not None
+
     def relay_ready(self, column: int, row: int) -> bool:
         cell = column, row
         return cell in self._relays and self.elapsed_ticks >= self._relay_ready_at.get(cell, 0)
@@ -214,6 +239,7 @@ class World:
         self.won = False
         self.death_pose: DeathPose | None = None
         self.fragments: set[Cell] = set()
+        self.collected_pickups: dict[str, set[Cell]] = {kind: set() for kind in self.pickup_positions}
         self.events: list[str] = []
         self.feedback: list[FeedbackCue] = []
         self._respawn()
@@ -230,6 +256,8 @@ class World:
         self.jump_buffer_ticks = 0
         self.dash_buffer_ticks = 0
         self.interact_buffer_ticks = 0
+        self.charge_at: Cell | None = None
+        self.charge_ticks = 0
         self.echo_ticks = 0
         self.echo_at: Cell | None = None
         self.dash_ticks = 0
@@ -288,13 +316,21 @@ class World:
 
         player = self.player
         grounded_before_motion = player.grounded
-        if self.dash_ticks:
+        charge = self._update_charge_rig(held, pressed, horizontal)
+        if charge == "hold":
+            self._check_room_triggers(interaction)
+            return
+        if charge == "launch":
+            self._apply_velocity()
+        elif self.dash_ticks:
             if self._dash_technique and self.jump_buffer_ticks:
                 self._advanced_jump_queued = True
             if self._dash_technique == "wall_bounce":
                 wall = self._wall_at(player.facing, WALL_BOUNCE_REACH)
                 if wall:
                     self._open_takeoff("wall_bounce", -wall)
+            elif self._dash_technique == "super_dash" and player.grounded:
+                self._open_takeoff("super_dash", player.facing)
             if self._launch_takeoff():
                 self._apply_velocity()
             else:
@@ -362,6 +398,8 @@ class World:
                 self._dash_technique = "hyper_dash" if player.grounded else "wave_dash"
             elif not horizontal and vertical < 0:
                 self._dash_technique = "wall_bounce"
+            elif self.super_dashes and horizontal and not vertical and player.grounded:
+                self._dash_technique = "super_dash"
 
         self._dash_direction = dx, dy
         player.vx, player.vy = dx * DASH_SPEED, dy * DASH_SPEED
@@ -405,7 +443,8 @@ class World:
             self._dash_technique = None
 
     def _open_takeoff(self, kind: str, direction: int) -> None:
-        self._takeoff = _Takeoff(kind, direction, self.elapsed_ticks + ADVANCED_WINDOW_TICKS)
+        window = ADVANCED_WINDOW_TICKS if kind in ("hyper_dash", "wave_dash") else SHORT_TAKEOFF_WINDOW_TICKS
+        self._takeoff = _Takeoff(kind, direction, self.elapsed_ticks + window)
 
     def _launch_takeoff(self) -> bool:
         takeoff = self._takeoff
@@ -436,23 +475,51 @@ class World:
             player._dash_cooldown = 0
 
         speed_x, speed_y = ADVANCED_SPEEDS[takeoff.kind]
-        player.facing = takeoff.direction
-        player.vx = takeoff.direction * speed_x
-        player.state = "air"
-        self._direction_lock_ticks = ADVANCED_LOCK_TICKS
-        self._direction_lock_speed = speed_x
-        self._start_jump(speed_y)
+        self._launch_jump(takeoff.direction, speed_x, speed_y, ADVANCED_LOCK_TICKS)
         self._takeoff = None
         self._dash_technique = None
         self._advanced_jump_queued = False
-        self.used_techniques.add(takeoff.kind)
-        self.events.append(takeoff.kind)
-        length = hypot(player.vx, player.vy)
-        self.feedback.append(FeedbackCue(
-            takeoff.kind, player.x + player.w / 2, player.y + player.h / 2,
-            player.vx / length, player.vy / length,
-        ))
+        self._record_technique(takeoff.kind)
         return True
+
+    def _update_charge_rig(self, held: Collection[str], pressed: Collection[str],
+                           horizontal: int) -> Literal["hold", "launch"] | None:
+        if self.charge_at is None:
+            if self.dash_ticks or "dash" not in pressed or "dash" not in held or self.jump_buffer_ticks:
+                return None
+            self.charge_at = self.near_charge_at
+            if self.charge_at is None:
+                return None
+
+        cell = self.charge_at
+        player = self.player
+        on_rig = player.grounded and next(self._touched_cells((cell,)), None) is not None
+        if on_rig and "jump" not in pressed and "dash" in held:
+            player.facing = horizontal or player.facing
+            player.vx = 0.0
+            player._dash_cooldown = max(0, player._dash_cooldown - 1)
+            self.dash_buffer_ticks = 0
+            self.charge_ticks = min(CHARGE_RIG_TICKS, self.charge_ticks + 1)
+            return "hold"
+
+        charged = self.charge_ticks == CHARGE_RIG_TICKS
+        self.charge_at = None
+        self.charge_ticks = 0
+        if not on_rig or "jump" in pressed:
+            return None
+        if not charged:
+            # A tap at the rig still acts as a normal dash on release.
+            self.dash_buffer_ticks = INPUT_BUFFER_TICKS
+            self._dash_buffer_aim = (horizontal or player.facing, 0)
+            return None
+
+        self._launch_jump(horizontal or player.facing, CHARGE_LAUNCH_SPEED_X,
+                          CHARGE_LAUNCH_SPEED_Y, CHARGE_LAUNCH_LOCK_TICKS)
+        self._can_cut_jump = False
+        self._takeoff = None
+        self._advanced_jump_queued = False
+        self._record_technique("charge_launch", cell)
+        return "launch"
 
     def _move_normally(self, held: Collection[str], horizontal: int, vertical: int) -> None:
         player = self.player
@@ -462,15 +529,11 @@ class World:
             if was_grounded or self.coyote_ticks:
                 self._start_jump(JUMP_SPEED)
                 self.events.append("jump")
+                if not was_grounded and self.advanced_moves:
+                    self._record_technique("coyote_jump")
                 did_jump = True
-            elif player.wall and not self._direction_lock_ticks:
-                player.facing = -player.wall
-                player.vx = player.facing * WALL_JUMP_SPEED_X
-                self._direction_lock_ticks = WALL_JUMP_LOCK_TICKS
-                self._direction_lock_speed = WALL_JUMP_SPEED_X
-                self._start_jump(WALL_JUMP_SPEED_Y)
-                self.events.append("wall_jump")
-                did_jump = True
+            elif not self._direction_lock_ticks:
+                did_jump = self._try_wall_jump(held)
 
         if not did_jump and not was_grounded:
             self.coyote_ticks = max(0, self.coyote_ticks - 1)
@@ -523,6 +586,40 @@ class World:
         self.coyote_ticks = 0
         self.jump_flash_ticks = 8
         self._can_cut_jump = True
+
+    def _launch_jump(self, direction: int, speed_x: float, speed_y: float, lock_ticks: int) -> None:
+        player = self.player
+        player.facing = direction
+        player.vx = direction * speed_x
+        player.state = "air"
+        self._direction_lock_ticks = lock_ticks
+        self._direction_lock_speed = speed_x
+        self._start_jump(speed_y)
+
+    def _try_wall_jump(self, held: Collection[str]) -> bool:
+        player = self.player
+        if self.neutral_jumps and not any(key in held for key in ("left", "right", "grab")):
+            wall = self._wall_at(player.facing, NEUTRAL_JUMP_REACH)
+            if wall:
+                self._launch_jump(-wall, NEUTRAL_JUMP_SPEED_X, NEUTRAL_JUMP_SPEED_Y, NEUTRAL_JUMP_LOCK_TICKS)
+                self._record_technique("neutral_jump")
+                return True
+        if player.wall:
+            self._launch_jump(-player.wall, WALL_JUMP_SPEED_X, WALL_JUMP_SPEED_Y, WALL_JUMP_LOCK_TICKS)
+            self.events.append("wall_jump")
+            return True
+        return False
+
+    def _record_technique(self, kind: str, cell: Cell | None = None) -> None:
+        player = self.player
+        self.used_techniques.add(kind)
+        self.events.append(kind)
+        length = hypot(player.vx, player.vy)
+        direction = player.vx / length, player.vy / length
+        if cell is None:
+            self.feedback.append(FeedbackCue(kind, player.x + player.w / 2, player.y + player.h / 2, *direction))
+        else:
+            self._tile_feedback(kind, cell, direction)
 
     def _can_climb(self, held: Collection[str]) -> bool:
         player = self.player
@@ -702,6 +799,14 @@ class World:
                 self.events.append("fragment")
                 self._tile_feedback("fragment", cell)
 
+        for kind, cells in self.pickup_positions.items():
+            collected = self.collected_pickups[kind]
+            for cell in self._touched_cells(cells):
+                if cell not in collected:
+                    collected.add(cell)
+                    self.events.append(kind)
+                    self._tile_feedback(kind, cell)
+
         touching_beacon = self._overlaps(*self._beacon, TILE_SIZE, TILE_SIZE)
         if touching_beacon and self.required_techniques <= self.used_techniques:
             self.won = True
@@ -750,7 +855,7 @@ class World:
         elif age:
             self.interact_buffer_ticks -= 1
 
-    def _nearest_interaction(self, cells: set[Cell]) -> Cell | None:
+    def _nearest_interaction(self, cells: Collection[Cell], *, padding: int = INTERACT_REACH) -> Cell | None:
         center_x = self.player.x + self.player.w / 2
         center_y = self.player.y + self.player.h / 2
 
@@ -760,9 +865,9 @@ class World:
             dy = (row + 0.5) * TILE_SIZE - center_y
             return dx * dx + dy * dy, row, column
 
-        return min(self._touched_cells(cells, padding=INTERACT_REACH), key=distance, default=None)
+        return min(self._touched_cells(cells, padding=padding), key=distance, default=None)
 
-    def _touched_cells(self, cells: set[Cell], *, padding: int = 0) -> Iterator[Cell]:
+    def _touched_cells(self, cells: Collection[Cell], *, padding: int = 0) -> Iterator[Cell]:
         size = TILE_SIZE + 2 * padding
         for column, row in cells:
             if self._overlaps(column * TILE_SIZE - padding, row * TILE_SIZE - padding, size, size):

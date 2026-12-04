@@ -204,7 +204,8 @@ def test_chart_columns_clamp_and_cancel_returns_to_pause() -> None:
     assert chart_step(14, vertical=1) == 17
     assert chart_step(18, vertical=-1) == 14
     assert chart_step(18, horizontal=1) == 15
-    assert chart_step(18, vertical=1) == 3
+    assert chart_step(18, vertical=1) == 21
+    assert chart_step(27, vertical=1) == 1
 
     game = CampaignGame()
     game.step(pressed={"start"})

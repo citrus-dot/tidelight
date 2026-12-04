@@ -38,7 +38,7 @@ ROUTES: dict[str, Route] = {
     # Chain the air relay into a second dash to breach the final seal.
     "beacon": ((39, "right"), (38, ""), (35, "right"), (16, "right jump"),
                (10, "right jump dash"), (2, "right"), (10, "right dash"), (80, "right")),
-    "annex": ((38, "right"), (10, "right dash"), (5, "right"), (34, "right jump"),
+    "annex": ((38, "right"), (10, "right dash"), (7, "right"), (30, "right jump"),
               (10, "right dash"), (70, "right")),
     "observatory": ((45, "right"), (46, ""), (42, "right"), (35, "right jump"), (80, "right")),
     # Use the relay to reach the small island, then brake above the final beacon.

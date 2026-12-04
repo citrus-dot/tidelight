@@ -6,6 +6,14 @@ from dataclasses import dataclass
 Dialogue = tuple[tuple[str, str], ...]
 
 CHAPTERS = ("The Unanswered Call", "Below the Pressure Line", "A Light for the Lost")
+CHART_LABELS = (*CHAPTERS, "Side channels", "Pressure drills", "Deep drills", "Hadal trials", "Unmarked returns")
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveItem:
+    kind: str
+    title: str
+    note: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,13 +28,15 @@ class RoomSpec:
     branch: str = ""
     secret: bool = False
     advanced: bool = False
+    track: str = "pressure"
+    items: tuple[ArchiveItem, ...] = ()
 
     @property
     def optional(self) -> bool:
         return self.secret or self.advanced
 
 
-ROOMS = (
+ORIGINAL_ROOMS = (
     RoomSpec(
         "dock", "Quiet Dock", "CH. 1 / THE UNANSWERED CALL", 1,
         "Hold jump to reach the loading deck.",
@@ -141,6 +151,7 @@ ROOMS = (
             ("RIG INSTRUCTOR", "Hyper dash. On the flat deck, aim down and forward and dash. Jump as the dash meets the deck."),
             ("RIG INSTRUCTOR", "Try it at the first stripe. Repeat at the deck lamp and carry the warm wake under the rail."),
         ),
+        branch="dry-dock",
         advanced=True,
     ),
     RoomSpec(
@@ -172,11 +183,92 @@ ROOMS = (
     ),
 )
 
+EXPEDITION = (
+    RoomSpec(
+        "lip-work", "Lip Works", "DEEP DRILLS / COYOTE JUMP", 1,
+        "Run off the lip. Jump just after leaving it.",
+        (
+            ("RIG INSTRUCTOR", "A coyote jump begins just past the edge. Run off the plate, then jump before the drive drops."),
+            ("KEEL-7", "Late enough to clear the edge, early enough to ride the last bit of thrust."),
+        ),
+        advanced=True, track="deep",
+        items=(ArchiveItem("relic", "Lip Gauge", "A brass gauge shows how far a loaded work rig travels beyond a deck plate."),),
+    ),
+    RoomSpec(
+        "still-wall", "Stillwall", "DEEP DRILLS / NEUTRAL JUMP", 2,
+        "Let go of the direction, jump, then steer back.",
+        (
+            ("RIG INSTRUCTOR", "Neutral jump. Beside a wall, release both sideways directions and grab, then jump."),
+            ("RIG INSTRUCTOR", "Once the suit lifts away, steer back to the wall. Repeat to climb without spending grip."),
+        ),
+        advanced=True, track="deep",
+        items=(ArchiveItem("memo", "Wall Chalk", "Mara scratched WAIT, JUMP, RETURN into the inside of her tool case."),),
+    ),
+    RoomSpec(
+        "keel-arc", "Keel Arc", "DEEP DRILLS / SUPER AND CHARGE", 2,
+        "Flat dash, then jump. Charge at the marked rig.",
+        (
+            ("RIG INSTRUCTOR", "Super dash. Start on a deck, dash level and jump during the burst to carry a higher arc."),
+            ("KEEL-7", "The launcher works differently. At the charge rig, hold Dash until its lamps fill, then release toward the route."),
+        ),
+        advanced=True, track="deep",
+    ),
+    RoomSpec(
+        "shear-garden", "Shear Garden", "HADAL TRIALS / FEEDER", 2,
+        "Carry speed through the fenced chambers.",
+        (("RIG INSTRUCTOR", "Read the next opening while the drive is still carrying you through this one."),),
+        advanced=True, track="hadal",
+        items=(ArchiveItem("relic", "Current Needle", "This sensor kept turning after shore cut the platform motors."),),
+    ),
+    RoomSpec(
+        "flood-knot", "Flood Knot", "HADAL TRIALS / FEEDER", 3,
+        "Follow the current. Listen for the spare return.",
+        (("KEEL-7", "One return lead doubles back. Look for a mark where the station drawing ends."),),
+        branch="blind-pocket", advanced=True, track="hadal",
+    ),
+    RoomSpec(
+        "abyss-crown", "Abyss Crown", "HADAL TRIALS / BLACK SEAL", 3,
+        "Link the marked moves before the far beacon.",
+        (("KEEL-7", "Both seal cores accepted. Let's see where the crew ran when the lower walkways flooded."),),
+        advanced=True, track="hadal",
+        items=(ArchiveItem("core", "Crown Resonator", "It holds the last rehearsal of the beacon's six-part call."),),
+    ),
+    RoomSpec(
+        "hadal-engine", "Hadal Engine", "HADAL TRIALS / BLACK SEAL", 3,
+        "Super to the deck. Wave to the far wall.",
+        (("ARCHIVE", "The last lamp is still wired to the crew's listening table. Find a way to light it."),),
+        advanced=True, track="hadal",
+    ),
+    RoomSpec(
+        "dry-dock", "Dry Dock", "HIDDEN RETURN / SERVICE SEAL", 1,
+        "Inspect the maintenance deck and the stacks beneath it.",
+        (("SEALED LOG", "The service crew signed the first core out to the little dock above the test rail."),),
+        secret=True, track="archive",
+        items=(
+            ArchiveItem("memo", "Service Ledger", "The two cores were kept on opposite return leads so one flood couldn't take both."),
+            ArchiveItem("core", "Service Seal Core", "One half of the lock that guards the deepest test rooms."),
+        ),
+    ),
+    RoomSpec(
+        "blind-pocket", "Blind Pocket", "HIDDEN RETURN / TIDE SEAL", 3,
+        "Follow the unpowered lamps to the second seal.",
+        (("KEEL-7", "A blind spot on every chart. Someone still bothered to put footlights in."),),
+        secret=True, track="archive",
+        items=(
+            ArchiveItem("memo", "Six Seat Tags", "They cut six marks where the light reached the far side of the rock."),
+            ArchiveItem("core", "Tide Seal Core", "The far return lead still answers when this core warms up."),
+        ),
+    ),
+)
+
+ROOMS = (*ORIGINAL_ROOMS, *EXPEDITION)
 CHART_ROWS = (
     *(tuple(room for room in ROOMS if not room.optional and room.chapter == chapter)
       for chapter in range(1, len(CHAPTERS) + 1)),
-    tuple(room for room in ROOMS if room.secret),
-    tuple(room for room in ROOMS if room.advanced),
+    tuple(room for room in ORIGINAL_ROOMS if room.secret),
+    *(tuple(room for room in ROOMS if room.advanced and room.track == track)
+      for track in ("pressure", "deep", "hadal")),
+    tuple(room for room in EXPEDITION if room.secret),
 )
 
 ENDING: Dialogue = (

@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING
 
 import pygame
 
-from .story import CHART_ROWS
-from .tide_effects import CueEffects
+from .archive_art import ArchiveArt
+from .story import CHART_LABELS, CHART_ROWS
+from .tide_effects import PICKUPS, PICKUP_TILES, CueEffects, draw_pickup
 from .view import HEIGHT, WIDTH, _time
-from .world import ECHO_PULSE_TICKS, ECHO_TICKS, MAX_ENERGY, TILE_SIZE
+from .world import CHARGE_RIG_TICKS, ECHO_PULSE_TICKS, ECHO_TICKS, MAX_ENERGY, TILE_SIZE
 
 if TYPE_CHECKING:
     from .campaign import CampaignGame
@@ -86,14 +87,31 @@ LANDMARKS = {
     "wave-tank": Landmark("vane", 190, 108, 39),
     "bounce-shaft": Landmark("aerial", 159, 97, 43),
     "surge-lock": Landmark("turbine", 184, 104, 41),
+    "lip-work": Landmark("hangar", 144, 116, 39),
+    "still-wall": Landmark("cable", 204, 94, 43),
+    "keel-arc": Landmark("bell", 155, 120, 42),
+    "shear-garden": Landmark("vane", 156, 110, 38),
+    "flood-knot": Landmark("aerial", 200, 115, 46),
+    "abyss-crown": Landmark("racks", 186, 94, 45),
+    "hadal-engine": Landmark("turbine", 177, 110, 48),
+    "dry-dock": Landmark("hangar", 161, 107, 46),
+    "blind-pocket": Landmark("lighthouse", 216, 126, 40),
 }
-_CHART_POINTS = {
-    room.id: (163 + column * 42, 36 + row * 18)
+_CHART_LOCATIONS = {
+    room.id: (row, column)
     for row, rooms in enumerate(CHART_ROWS)
     for column, room in enumerate(rooms)
 }
-_TECHNIQUES = (("hyper_dash", "H"), ("wave_dash", "W"), ("wall_bounce", "B"))
-_TECHNIQUE_NAMES = {"hyper_dash": "Hyperdash", "wave_dash": "Wavedash", "wall_bounce": "Wall bounce"}
+_CHART_SLOTS = 5
+_TECHNIQUE_MARKS = {
+    "hyper_dash": "H", "wave_dash": "W", "wall_bounce": "B",
+    "coyote_jump": "C", "neutral_jump": "N", "super_dash": "S", "charge_launch": "P",
+}
+_TECHNIQUE_NAMES = {
+    "hyper_dash": "Hyperdash", "wave_dash": "Wavedash", "wall_bounce": "Wall bounce",
+    "coyote_jump": "Coyote jump", "neutral_jump": "Neutral jump",
+    "super_dash": "Super dash", "charge_launch": "Pressure launch",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +294,7 @@ class CampaignView:
         self._wordmark = _pixel_font("Silkscreen-Bold.ttf", 32)
         self._title_art, self._lamp = self._build_title()
         self._chart_art = self._build_chart()
+        self._archive_art = ArchiveArt((WIDTH, HEIGHT))
         self._room_key: tuple[str, tuple[str, ...]] | None = None
         self._art_cache: dict[str, pygame.Surface] = {}
         self._objects: list[tuple[str, int, int]] = []
@@ -290,6 +309,7 @@ class CampaignView:
         self._focus_origin: Point = (0, 0)
         self._focus_target: Point = (0, 0)
         self._focus_tick = 0
+        self._chart_start = -1
 
     def _text(
         self, text: str, x: int, y: int, *, color: Color = PAPER,
@@ -348,17 +368,22 @@ class CampaignView:
             self._previous_mode = self._mode
             if self._previous_mode:
                 self._transition_frame.blit(self._previous_frame, (0, 0))
+                if self._previous_mode == "play" and game.mode == "archive_complete" and self._motion(game):
+                    colors = WATERS[game.room.chapter - 1]
+                    self._cues.room(self._transition_frame, game, _mix(colors.edge, PAPER, 0.24))
             self._mode = game.mode
             self._mode_tick = game.ticks
             self._arrival_radio = game.mode == "log" and self._cues.arrival(game) is not None
             if game.mode == "select":
-                self._focus_origin = self._focus_target = _CHART_POINTS[game.rooms[game.selection].id]
+                self._chart_start = -1
         if game.mode == "title":
             self._title(game)
         elif game.mode == "select":
             self._chart(game)
         elif game.mode == "settings":
             self._settings(game)
+        elif game.mode == "archive_complete":
+            self._archive_reward(game)
         elif game.mode == "win":
             self._ending(game)
         else:
@@ -468,22 +493,39 @@ class CampaignView:
             self._focus_origin, self._focus_target, self._focus_tick = (x, y), target, tick
         return x, y
 
+    def _chart_position(self, room_id: str) -> Point:
+        row, column = _CHART_LOCATIONS[room_id]
+        spread = max(3, len(CHART_ROWS[row]) - 1)
+        return 161 + round(126 * column / spread), 36 + 18 * (row - self._chart_start)
+
     def _chart(self, game: CampaignGame) -> None:
         self.canvas.blit(self._chart_art, (0, 0))
         self._shade(90)
         self._text("Sector chart", 15, 7, font=self._head)
         self._right("Arrows to navigate", 304, 15)
         selected = game.rooms[game.selection]
-        for row, items in enumerate(CHART_ROWS):
-            y = _CHART_POINTS[items[0].id][1]
-            if row < len(game.chapters):
-                label = game.chapters[row]
-                line_color = WATERS[row].line
-            else:
-                label = "Advanced drills" if items[0].advanced else "Side channels"
-                line_color = GOLD if items[0].advanced else FOG
-            self._text(label, 16, y - 7, color=MUTED, width=136)
-            points = [_CHART_POINTS[room.id] for room in items]
+        selected_row, _ = _CHART_LOCATIONS[selected.id]
+        first = self._chart_start
+        if first < 0 or selected_row >= first + _CHART_SLOTS:
+            first = max(0, selected_row - _CHART_SLOTS + 1)
+        elif selected_row < first:
+            first = selected_row
+        if first != self._chart_start:
+            self._chart_start = first
+            self._focus_origin = self._focus_target = self._chart_position(selected.id)
+        last = first + _CHART_SLOTS
+        total = len(CHART_ROWS)
+        self._text(f"{first + 1}-{min(last, total)}/{total}", 198, 15, color=MUTED, font=self._caption)
+        pygame.draw.line(self.canvas, FOG, (308, 36), (308, 109))
+        thumb_top = 36 + round(73 * first / total)
+        thumb_bottom = 36 + round(73 * min(last, total) / total)
+        pygame.draw.line(self.canvas, GOLD, (308, thumb_top), (308, thumb_bottom))
+
+        for row, items in enumerate(CHART_ROWS[first:last], start=first):
+            y = self._chart_position(items[0].id)[1]
+            line_color = WATERS[row].line if row < len(game.chapters) else GOLD if items[0].advanced else FOG
+            self._text(CHART_LABELS[row], 16, y - 7, color=MUTED, width=136)
+            points = [self._chart_position(room.id) for room in items]
             for a, b in pairwise(points):
                 pygame.draw.line(self.canvas, line_color, a, b)
             for room, (x, row_y) in zip(items, points, strict=True):
@@ -498,9 +540,12 @@ class CampaignView:
                     _diamond(self.canvas, x, row_y, 4, color, 0 if cleared else 1)
                 else:
                     pygame.draw.circle(self.canvas, color, (x, row_y), 3, 0 if cleared else 1)
-                if room.id in game.progress.fragments:
-                    self.canvas.set_at((x, row_y - 6), BRASS)
-        target = _CHART_POINTS[selected.id]
+                recovered = [BRASS] if room.id in game.progress.fragments else []
+                recovered.extend(PICKUPS[item.kind][1] for item in room.items
+                                 if f"{room.id}:{item.kind}" in game.progress.collectibles)
+                for dot, tint in enumerate(recovered):
+                    self.canvas.set_at((x - len(recovered) + 1 + dot * 2, row_y - 6), tint)
+        target = self._chart_position(selected.id)
         x, y = self._focus(target, game)
         focus_color = GOLD if (x, y) == target else _mix(INK, GOLD, 0.55)
         pygame.draw.circle(self.canvas, focus_color, (x, y), 8, 1)
@@ -508,29 +553,26 @@ class CampaignView:
 
         room = selected
         allowed = game.is_unlocked(room.id)
-        if allowed:
+        hidden = room.secret and all(room.id not in found for found in (
+            game.progress.secrets, game.progress.briefings, game.progress.cleared,
+        ))
+        if hidden:
+            title = "Uncharted relay"
+            detail = "Dive to chart this relay." if allowed else game.lock_hint(room.id)
+        elif allowed:
             title = room.title
             best = game.progress.best.get(room.id)
             detail = f"Best {_time(best)}" if best else room.hint
-        elif room.secret:
-            title = "Uncharted relay"
-            detail = ("Clear all main rooms and find 8 fragments." if room.id == "overpressure"
-                      else "Find a hidden passage in the station.")
-        elif room.advanced:
-            title = room.title
-            detail = "Clear Blind Service to start the drills." if room.id == "hyper-lock" else "Clear the preceding drill."
         else:
-            title = "Uncharted station"
-            detail = "Clear the preceding room to chart this dive."
+            title = room.title if room.advanced else "Uncharted station"
+            detail = game.lock_hint(room.id)
         self._shade(204, pygame.Rect(0, 121, WIDTH, 59))
         pygame.draw.line(self.canvas, FOG, (16, 122), (304, 122))
         self._text(title, 16, 125, font=self._body, width=188)
         self._text(game.notice or detail, 16, 142, color=MUTED, width=283)
-        fragments = len(game.progress.fragments)
         main = tuple(stage for stage in game.rooms if not stage.optional)
         cleared = sum(stage.id in game.progress.cleared for stage in main)
-        unit = "fragment" if fragments == 1 else "fragments"
-        self._right(f"{cleared}/{len(main)} charted   {fragments} {unit}", 304, 128)
+        self._right(f"{cleared}/{len(main)} charted   {game.collection_count}/{game.collection_total} archive", 304, 128)
         if allowed:
             self._command("Enter", "Dive", 16, 161, primary=True)
         self._command("Esc", "Return", 234, 161)
@@ -700,10 +742,14 @@ class CampaignView:
                 target.set_at((cx, cy - 2), PAPER)
             else:
                 pygame.draw.line(target, colors.edge, (cx - 1, cy), (cx + 1, cy))
-        elif tile == "*" and (col, row) not in world.fragments:
-            bob = ticks // 18 % 2
-            _diamond(target, cx, cy - bob, 3, BRASS, 1)
-            target.set_at((cx, cy - bob), PAPER)
+        elif tile in PICKUP_TILES:
+            kind = PICKUP_TILES[tile]
+            collected = world.fragments if kind == "fragment" else world.collected_pickups.get(kind, ())
+            if (col, row) not in collected:
+                bob = ticks // 18 % 2 if kind in {"fragment", "core"} else 0
+                draw_pickup(target, kind, cx, cy - bob)
+        elif tile == "Q":
+            self._charge_rig(x, y, world, colors)
         elif tile == "E":
             ready = world.relay_ready(col, row)
             pygame.draw.rect(target, colors.seam, (x, y, 8, 8))
@@ -722,6 +768,23 @@ class CampaignView:
             pygame.draw.lines(target, colors.edge, False, ((x + 1, cy + 1), (cx, cy + 4), (x + 6, cy + 1)))
         elif tile in "L?!":
             self._interactable(tile, x, y, world, colors, ticks)
+
+    def _charge_rig(self, x: int, y: int, world: World, colors: Water) -> None:
+        cell = x // TILE_SIZE, y // TILE_SIZE
+        active = world.charge_at == cell
+        nearby = world.near_charge_at == cell
+        cx, cy = x + 4, y + 4
+        status = BRASS if active or nearby else colors.edge
+        pygame.draw.polygon(self._scene, colors.seam, ((x - 2, y + 7), (x, y + 3),
+                                                     (x + 8, y + 3), (x + 10, y + 7)))
+        pygame.draw.lines(self._scene, status, False, ((x - 2, y + 7), (x, y + 3), (x + 8, y + 3), (x + 10, y + 7)))
+        _diamond(self._scene, cx, cy - 3, 3, status)
+        if active:
+            pygame.draw.line(self._scene, colors.line, (x - 2, y - 5), (x + 10, y - 5))
+            filled = round(12 * world.charge_ticks / CHARGE_RIG_TICKS)
+            if filled:
+                pygame.draw.line(self._scene, PAPER if filled == 12 else BRASS,
+                                 (x - 2, y - 5), (x - 2 + filled, y - 5))
 
     def _interactable(self, tile: str, x: int, y: int, world: World, colors: Water, ticks: int) -> None:
         target = self._scene
@@ -789,16 +852,15 @@ class CampaignView:
                 pygame.draw.rect(self._scene, color, (px, py, 2 if age < 5 else 1, 1))
 
     def _cue_labels(self, game: CampaignGame) -> None:
-        fragment = self._cues.local(game, "fragment")
-        if fragment is not None:
-            age = game.ticks - fragment.tick
+        pickup = self._cues.latest_local(game, PICKUPS)
+        if pickup is not None:
+            age = game.ticks - pickup.tick
             rise = min(7, age // 4) if game.presentation_motion else 0
-            x = min(WIDTH - 20, round(fragment.cue.x + 7))
-            y = max(28, round(fragment.cue.y - 11 - rise))
-            self._text("+1", x, y, color=BRASS, font=self._caption)
+            x = min(WIDTH - 20, round(pickup.cue.x + 7))
+            y = max(28, round(pickup.cue.y - 11 - rise))
+            self._text("+1", x, y, color=PICKUPS[pickup.cue.kind][1], font=self._caption)
         if game.room.advanced:
-            records = (self._cues.local(game, name) for name in _TECHNIQUE_NAMES)
-            event = max((record for record in records if record is not None), key=lambda item: item.tick, default=None)
+            event = self._cues.latest_local(game, _TECHNIQUE_NAMES)
             if event is not None:
                 label = _TECHNIQUE_NAMES[event.cue.kind]
                 width = self._caption.size(label)[0]
@@ -807,7 +869,9 @@ class CampaignView:
                 self._text(label, x, y, color=BRASS, font=self._caption)
 
     def _technique_marks(self, game: CampaignGame, x: int, y: int) -> None:
-        for index, (technique, label) in enumerate(_TECHNIQUES):
+        required = game.world.required_techniques
+        marks = ((technique, label) for technique, label in _TECHNIQUE_MARKS.items() if technique in required)
+        for index, (technique, label) in enumerate(marks):
             left = x + index * 10
             active = technique in game.attempt_moves
             color = BRASS if active else FOG
@@ -912,8 +976,12 @@ class CampaignView:
             return "Three contacts. A reply."
         if getattr(game.world, "near_echo", False):
             return f"{key}  Ping the hydrophone"
+        if game.world.charge_at is not None and game.world.charge_ticks >= CHARGE_RIG_TICKS:
+            return f"Release {game.key_label('dash')} to launch."
         if game.notice:
             return game.notice
+        if game.world.near_charge or game.world.charge_at is not None:
+            return f"Hold {game.key_label('dash')} until the rig fills."
         return game.room.hint if game.room.advanced or game.world.elapsed_ticks < 220 else ""
 
     def _hud(self, game: CampaignGame, colors: Water, *, portal: bool = False) -> None:
@@ -921,16 +989,17 @@ class CampaignView:
         self._shade(192, pygame.Rect(0, 0, WIDTH, 15))
         pygame.draw.line(self.canvas, colors.line, (9, 14), (311, 14))
         self._text(game.room.title, 9, 1, width=113)
-        if game.room.id == "surge-lock":
+        if world.required_techniques:
             self._technique_marks(game, 92, 2)
         self._text(_time(game.run_ticks), 126, 2, color=MUTED, font=self._caption)
         ready = world.player.dash_ready
-        _diamond(self.canvas, 194, 7, 4, BRASS if ready else MUTED, 0 if ready else 1)
+        _diamond(self.canvas, 173, 7, 4, BRASS if ready else MUTED, 0 if ready else 1)
         grip = min(20, max(0, round(20 * world.player.energy / MAX_ENERGY)))
-        pygame.draw.line(self.canvas, colors.edge, (207, 8), (227, 8))
+        pygame.draw.line(self.canvas, colors.edge, (185, 8), (205, 8))
         if grip:
-            pygame.draw.line(self.canvas, BRASS if grip < 4 else MUTED, (207, 7), (207 + grip, 7))
-        self._right(f"F {len(game.progress.fragments)}   Loss {game.run_deaths}", 310, 2)
+            pygame.draw.line(self.canvas, BRASS if grip < 4 else MUTED, (185, 7), (185 + grip, 7))
+        self._right(f"F{len(game.progress.fragments)}  Archive {game.collection_count}/{game.collection_total}  Loss{game.run_deaths}",
+                    310, 2)
         if game.mode != "play":
             if portal and game.mode == "log":
                 self._text("Hidden channel opened", 9, 17, color=BRASS)
@@ -941,7 +1010,13 @@ class CampaignView:
         guide = "Hidden channel opened" if portal else self._guidance(game)
         if guide:
             interactive = guide.startswith(f"{game.key_label('interact')}  ")
-            self._text(guide, 9, 17, color=BRASS if interactive or portal else MUTED, width=297)
+            pickup = self._cues.latest_local(game, PICKUPS) if guide.endswith(" recovered.") else None
+            if pickup is not None:
+                kind = pickup.cue.kind
+                draw_pickup(self.canvas, kind, 14, 23)
+                self._text(guide, 24, 17, color=PICKUPS[kind][1], width=282)
+            else:
+                self._text(guide, 9, 17, color=BRASS if interactive or portal else MUTED, width=297)
         if world.elapsed_ticks < 220 and game.room.id == "dock":
             self._right("Esc pause", 311, 169)
 
@@ -1014,7 +1089,20 @@ class CampaignView:
             self._text(line, 20, text_top + index * leading, font=font)
         self._command(f"Enter / {game.key_label('interact')}",
                       "Next" if game.story_index + 1 < len(game.story) else "Close", 20, footer, primary=True)
+        if game.using_archive and game.collection_complete:
+            self._command("J", "View art", 153, footer)
         self._command("Esc", "Close", 240, footer)
+
+    def _archive_reward(self, game: CampaignGame) -> None:
+        self._archive_art.draw(self.canvas, game.ticks - self._mode_tick, self._motion(game))
+        pygame.draw.line(self.canvas, GOLD, (18, 19), (46, 19))
+        self._text("Archive", 16, 25, font=self._head)
+        self._text("complete", 16, 46, font=self._head)
+        self._text("All records recovered.", 18, 76, color=MUTED, font=self._body)
+        self._text(f"{game.collection_count} / {game.collection_total}", 18, 101, color=BRASS, font=self._body)
+        for index, kind in enumerate(PICKUPS):
+            draw_pickup(self.canvas, kind, 23 + 15 * index, 132)
+        self._command("Enter / Esc", "Return", 18, 158, primary=True)
 
     def _clear(self, game: CampaignGame) -> None:
         self._shade(194)
@@ -1030,7 +1118,7 @@ class CampaignView:
         _diamond(self.canvas, 34, 52, 6, BRASS, 1)
         self._text("Drill cleared" if game.room.advanced else "Signal recovered", 48, 34, font=self._head)
         self._text(game.room.title, 49, 71, color=MUTED, font=self._body)
-        if game.room.id == "surge-lock":
+        if game.world.required_techniques:
             self._technique_marks(game, 241, 77)
         pygame.draw.line(self.canvas, FOG, (49, 97), (273, 97))
         self._text(f"{_time(game.world.elapsed_ticks)}    Losses {game.world.deaths}", 49, 106, font=self._caption)

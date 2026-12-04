@@ -2,9 +2,12 @@
 
 import pytest
 
-from tidelight.campaign import ADVANCED_ROOMS, MAIN_ROOMS, TECHNIQUES, CampaignGame, Progress, SaveFile, load_room
+from tidelight.campaign import (
+    ADVANCED_ROOMS, ARCHIVE_ITEMS, EXPEDITION_ROOMS, FRAGMENT_ROOMS, HADAL_KEYS, MAIN_ROOMS,
+    TECHNIQUES, CampaignGame, Progress, SaveFile, load_room,
+)
 from tidelight.story import CHART_ROWS, ROOMS
-from tools.campaign_demo import perform, pressure_course, replay
+from tools.campaign_demo import chart_dive, expedition, perform, pressure_course, replay
 from tools.campaign_routes import FRAGMENT_ROUTES, LOG_ROUTES, SECRET_ROUTES
 from tools.demo import held_frames
 
@@ -37,8 +40,8 @@ def start(game: CampaignGame) -> None:
 def test_bundled_map_catalog_and_locks() -> None:
     game = CampaignGame()
     assert len(MAIN_ROOMS) == 12
-    assert len(ROOMS) == 19
-    assert tuple(map(len, CHART_ROWS)) == (4, 4, 4, 3, 4)
+    assert len(ROOMS) == 28
+    assert tuple(map(len, CHART_ROWS)) == (4, 4, 4, 3, 4, 3, 4, 2)
     assert {chapter: sum(room.chapter == chapter for room in MAIN_ROOMS) for chapter in (1, 2, 3)} == {
         1: 4, 2: 4, 3: 4,
     }
@@ -79,7 +82,7 @@ def test_fragments_logs_and_pause_survive_room_restart(tmp_path) -> None:
     game.step(("right",))
     assert game.world.elapsed_ticks == timer
     press(game, "journal")
-    assert "42 minutes" in game.story[0][1]
+    assert any("42 minutes" in line for _, line in game.story)
     dismiss(game)
     assert game.mode == "pause"
     press(game, "start")
@@ -120,7 +123,7 @@ def test_pressure_course_unlocks_and_saves_without_changing_story_resume(tmp_pat
     for _ in replay(game, pressure_course(game)):
         pass
 
-    assert game.attempt_moves == TECHNIQUES
+    assert TECHNIQUES <= game.attempt_moves
     assert game.run_deaths == 0
     reloaded = CampaignGame(save)
     assert reloaded.resume_id == "vent"
@@ -194,7 +197,7 @@ def test_complete_playable_campaign_from_title(extras: bool) -> None:
 
 
 def test_every_authored_optional_route_is_reachable() -> None:
-    assert set(FRAGMENT_ROUTES) == {room.id for room in ROOMS if not room.advanced}
+    assert set(FRAGMENT_ROUTES) == FRAGMENT_ROOMS
     for routes, result in ((FRAGMENT_ROUTES, "fragment"), (LOG_ROUTES, "log"), (SECRET_ROUTES, "secret")):
         for room_id, route in routes.items():
             world = load_room(room_id)
@@ -207,3 +210,63 @@ def test_every_authored_optional_route_is_reachable() -> None:
             assert result in events and world.deaths == 0, (room_id, result)
             if result == "fragment":
                 assert world.won, room_id
+
+
+def test_archive_catalog_matches_authored_pickups() -> None:
+    assert len(ARCHIVE_ITEMS) == 8
+    for room in ROOMS:
+        world = load_room(room)
+        assert {kind for kind, cells in world.pickup_positions.items() if cells} == {item.kind for item in room.items}
+        assert all(len(cells) <= 1 for cells in world.pickup_positions.values())
+
+
+def test_hadal_trials_require_both_hidden_keys_and_prerequisites() -> None:
+    game = CampaignGame()
+    game.progress.cleared.update({"flood-knot", "abyss-crown"})
+    assert not game.is_unlocked("abyss-crown")
+    game.progress.collectibles.update({"dry-dock:core", "abyss-crown:core"})
+    assert not game.is_unlocked("abyss-crown")
+    game.progress.collectibles.add("blind-pocket:core")
+    assert game.is_unlocked("abyss-crown") and game.is_unlocked("hadal-engine")
+    game.progress.cleared.remove("abyss-crown")
+    assert not game.is_unlocked("hadal-engine")
+
+
+def test_archive_reward_survives_reload_and_can_be_replayed(tmp_path) -> None:
+    save = SaveFile(tmp_path / "archive.json")
+    missing = "lip-work:relic"
+    save.write(Progress(fragments=set(FRAGMENT_ROOMS), collectibles=set(ARCHIVE_ITEMS) - {missing},
+                        cleared={"surge-lock"}))
+    game = CampaignGame(SaveFile(save.path))
+    for _ in replay(game, chart_dive(game, "lip-work")):
+        pass
+    touch(game, "r")
+    assert game.collection_complete and game.mode == "archive_complete"
+    assert {"relic", "archive_complete"} <= set(game.audio_events)
+    press(game, "start")
+    assert game.mode == "play"
+    press(game, "restart")
+    touch(game, "r")
+    assert game.mode == "play" and "relic" not in game.audio_events
+
+    reloaded = CampaignGame(SaveFile(save.path))
+    assert reloaded.collection_complete
+    press(reloaded, "journal")
+    assert any(speaker == "LIP GAUGE" for speaker, _ in reloaded.story)
+    press(reloaded, "journal")
+    assert reloaded.mode == "archive_complete"
+    press(reloaded, "back")
+    assert reloaded.using_archive
+
+
+def test_full_expedition_runs_from_new_save() -> None:
+    game = CampaignGame()
+    for _ in perform(game):
+        pass
+    for _ in replay(game, pressure_course(game)):
+        pass
+    for _ in replay(game, expedition(game)):
+        pass
+    assert len(game.progress.cleared) == 28 and game.run_deaths == 0
+    assert HADAL_KEYS <= game.progress.collectibles and game.collection_count == 23
+    assert {room.id for room in EXPEDITION_ROOMS} <= game.progress.best.keys()

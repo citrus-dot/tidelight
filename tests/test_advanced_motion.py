@@ -247,7 +247,8 @@ def test_winning_on_a_dash_landing_stops_the_queued_wave_takeoff() -> None:
 
 def test_death_clears_attempt_technique_history_and_pending_launches() -> None:
     world = room()
-    world.required_techniques = frozenset(("hyper_dash", "wave_dash", "wall_bounce"))
+    required = frozenset(("hyper_dash", "wave_dash", "wall_bounce"))
+    world.required_techniques = required
     buffer_jump(world, {"right", "down"}, "hyper_dash")
     assert world.used_techniques == {"hyper_dash"}
 
@@ -256,7 +257,7 @@ def test_death_clears_attempt_technique_history_and_pending_launches() -> None:
     world.step(pressed={"jump"})
     assert world.events == ["death"]
     assert not world.used_techniques
-    assert world.required_techniques == TECHNIQUES
+    assert world.required_techniques == required
     world.step(held={"right"})
     assert not (set(world.events) & TECHNIQUES)
     assert world.player.vx < ADVANCED_SPEEDS["hyper_dash"][0]

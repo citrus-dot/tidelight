@@ -15,11 +15,13 @@ import pygame
 
 from tidelight import app
 from tidelight.audio import CueTracker, EFFECTS, RATE, SCORE_GAIN, effect_samples, score_samples
-from tidelight.campaign import ADVANCED_ROOMS, COURSE_ENTRY, MAIN_ROOMS, TECHNIQUES, CampaignGame
-from tidelight.story import CHART_ROWS
+from tidelight.campaign import (
+    ADVANCED_ROOMS, ARCHIVE_ITEMS, COURSE_ENTRY, EXPEDITION_ROOMS, FRAGMENT_ROOMS, MAIN_ROOMS, TECHNIQUES, CampaignGame,
+)
+from tidelight.story import CHART_ROWS, ORIGINAL_ROOMS
 from tidelight.view import View
 from tidelight.world import TICK_HZ
-from tools.campaign_routes import ECHO_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES, Route
+from tools.campaign_routes import ECHO_ROUTES, FRAGMENT_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES, Route
 from tools.demo import held_frames
 
 
@@ -47,6 +49,8 @@ def follow(game: CampaignGame, route: Route) -> Generator[Keys, None, set[str]]:
             break
         yield held
         events.update(game.audio_events)
+        if game.mode == "archive_complete":
+            yield held | {"start"}
     assert game.run_deaths == losses, f"Failed attempt in {game.room.id}"
     assert game.mode != "play", f"Input route stopped inside {game.room.id}"
     return events
@@ -118,7 +122,7 @@ def walkthrough(game: CampaignGame, *, extras: bool = True, tour: bool = False) 
         yield from read_pages(game)
         yield from follow(game, ROUTES["overpressure"])
         assert game.mode == "room_clear"
-        assert game.progress.cleared == {room.id for room in game.rooms if not room.advanced}
+        assert game.progress.cleared == {room.id for room in ORIGINAL_ROOMS if not room.advanced}
 
 
 def pressure_course(game: CampaignGame) -> Iterator[Keys]:
@@ -128,10 +132,10 @@ def pressure_course(game: CampaignGame) -> Iterator[Keys]:
     yield from tap("select")
     assert game.mode == "select"
     for _ in CHART_ROWS:
-        if game.rooms[game.selection].advanced:
+        if game.rooms[game.selection] in ADVANCED_ROOMS:
             break
         yield from tap("down")
-    assert game.rooms[game.selection].advanced
+    assert game.rooms[game.selection] in ADVANCED_ROOMS
     for _ in ADVANCED_ROOMS:
         if game.rooms[game.selection] == ADVANCED_ROOMS[0]:
             break
@@ -158,6 +162,76 @@ def pressure_preview(game: CampaignGame) -> Iterator[Keys]:
     yield from read_pages(game)
     yield from follow(game, ECHO_ROUTES.get(game.room.id, ROUTES[game.room.id]))
     yield from pressure_course(game)
+
+
+def chart_dive(game: CampaignGame, target: str) -> Iterator[Keys]:
+    """Select a room using the chart, including shorter rows and wrapped edges."""
+    if game.mode == "play":
+        yield from tap("back")
+    if game.mode != "select":
+        yield from tap("select")
+    assert game.mode == "select" and game.is_unlocked(target), (game.mode, target)
+    positions = {room.id: (row, column) for row, rooms in enumerate(CHART_ROWS) for column, room in enumerate(rooms)}
+    target_row, target_col = positions[target]
+    row, _ = positions[game.rooms[game.selection].id]
+    down = (target_row - row) % len(CHART_ROWS)
+    up = (row - target_row) % len(CHART_ROWS)
+    for _ in range(min(down, up)):
+        yield from tap("down" if down <= up else "up")
+    _, col = positions[game.rooms[game.selection].id]
+    for _ in range(abs(col - target_col)):
+        yield from tap("right" if col < target_col else "left")
+    assert game.rooms[game.selection].id == target
+    yield from tap("start")
+    yield from read_pages(game)
+    assert game.room.id == target and game.mode == "play"
+
+
+def expedition(game: CampaignGame) -> Iterator[Keys]:
+    """Recover every artifact and clear the new chain from an earned campaign save."""
+    from tools.deep_routes import DEEP_PICKUP_ROUTES, DEEP_ROUTES, DEEP_SECRET_ROUTES
+
+    for stage in ORIGINAL_ROOMS:
+        if stage.id in FRAGMENT_ROOMS and stage.id not in game.progress.fragments:
+            yield from chart_dive(game, stage.id)
+            yield from follow(game, FRAGMENT_ROUTES[stage.id])
+            yield from read_pages(game)
+    entered_secrets = set()
+
+    def find_channel(parent: str) -> Iterator[Keys]:
+        channel = next(room.branch for room in game.rooms if room.id == parent)
+        yield from chart_dive(game, parent)
+        yield from follow(game, DEEP_SECRET_ROUTES[parent])
+        assert game.room.id == channel and channel in game.progress.secrets
+        yield from read_pages(game)
+        yield from follow(game, DEEP_PICKUP_ROUTES.get(channel, DEEP_ROUTES[channel]))
+        assert game.mode == "room_clear" and channel in game.progress.cleared
+        entered_secrets.add(channel)
+
+    yield from find_channel("hyper-lock")
+    for room in EXPEDITION_ROOMS:
+        if room.id in DEEP_SECRET_ROUTES:
+            yield from find_channel(room.id)
+        yield from chart_dive(game, room.id)
+        events = yield from follow(game, DEEP_PICKUP_ROUTES.get(room.id, DEEP_ROUTES[room.id]))
+        assert game.world.required_techniques <= events, (room.id, game.world.required_techniques - events)
+        assert game.mode == "room_clear" and room.id in game.progress.cleared
+    assert entered_secrets == {"dry-dock", "blind-pocket"}
+    assert game.collection_complete and len(game.progress.cleared) == len(game.rooms)
+
+
+def expedition_preview(game: CampaignGame) -> Iterator[Keys]:
+    from tools.deep_routes import DEEP_PICKUP_ROUTES, DEEP_ROUTES
+
+    # Start from an isolated mid-campaign state for a short, spoiler-light reel.
+    showcase = ("lip-work", "still-wall", "keel-arc", "hadal-engine", "abyss-crown")
+    game.progress.cleared.update(room.id for room in game.rooms if room.id != "hadal-engine")
+    game.progress.fragments.update(FRAGMENT_ROOMS)
+    game.progress.collectibles.update(key for key in ARCHIVE_ITEMS if key.split(":")[0] not in showcase)
+    for room_id in showcase:
+        yield from chart_dive(game, room_id)
+        yield from follow(game, DEEP_PICKUP_ROUTES.get(room_id, DEEP_ROUTES[room_id]))
+    assert game.collection_complete
 
 
 def demonstrate_respawn(game: CampaignGame) -> Iterator[Keys]:
@@ -203,6 +277,9 @@ def check() -> None:
     for _ in replay(game, pressure_course(game)):
         pass
     print(f"Pressure course completed: {report(game)}")
+    for _ in replay(game, expedition(game)):
+        pass
+    print(f"Deep archive complete ({game.collection_count}/{game.collection_total}): {report(game)}")
 
 
 def verify_window() -> None:
@@ -213,6 +290,8 @@ def verify_window() -> None:
             yield frozenset(key_codes[action] for action in held)
         for held in pressure_course(game):
             yield frozenset(key_codes[action] for action in held)
+        for held in expedition(game):
+            yield frozenset(key_codes[action] for action in held)
 
     with TemporaryDirectory(prefix="tidelight-check-") as directory:
         path = Path(directory) / "progress.json"
@@ -222,6 +301,8 @@ def verify_window() -> None:
         assert resumed.progress.cleared == game.progress.cleared
         assert resumed.progress.hidden_ending and resumed.is_unlocked("overpressure")
         assert all(room.id in resumed.progress.best for room in ADVANCED_ROOMS)
+        assert resumed.collection_complete
+        assert all(room.id in resumed.progress.best for room in EXPEDITION_ROOMS)
 
 
 def exercise_window(
@@ -367,7 +448,7 @@ def soundtrack(
         stream.writeframes(mix.tobytes())
 
 
-def record(output: Path, *, tour: bool = False, advanced: bool = False) -> None:
+def record(output: Path, *, tour: bool = False, advanced: bool = False, deep: bool = False) -> None:
     encoder = shutil.which("ffmpeg")
     if encoder is None:
         raise RuntimeError("FFmpeg with libx264 is required to record a preview")
@@ -377,7 +458,7 @@ def record(output: Path, *, tour: bool = False, advanced: bool = False) -> None:
     game = CampaignGame()
     view = View()
     cue_tracker = CueTracker()
-    fps = TICK_HZ if advanced else VIDEO_FPS
+    fps = TICK_HZ if advanced or deep else VIDEO_FPS
     frame_step = TICK_HZ // fps
     scale_duration = fps // VIDEO_FPS
     with TemporaryDirectory(prefix=".tidelight-preview-", dir=output.parent) as directory:
@@ -399,8 +480,12 @@ def record(output: Path, *, tour: bool = False, advanced: bool = False) -> None:
                 last_panel = None
                 chapters = [(0, game.room.chapter)]
                 cues = []
-                frames_played = (replay(game, pressure_preview(game)) if advanced else
-                                 perform(game, extras=not tour, tour=tour))
+                if deep:
+                    frames_played = replay(game, expedition_preview(game))
+                elif advanced:
+                    frames_played = replay(game, pressure_preview(game))
+                else:
+                    frames_played = perform(game, extras=not tour, tour=tour)
                 for tick, _ in enumerate(frames_played, start=1):
                     if chapters[-1][1] != game.room.chapter:
                         chapters.append((frame_index, game.room.chapter))
@@ -410,7 +495,7 @@ def record(output: Path, *, tour: bool = False, advanced: bool = False) -> None:
                     frames = int(tick % frame_step == 0)
                     if panel != last_panel:
                         frames += {"log": 72, "room_clear": 39, "win": 90, "settings": 105,
-                                   "select": 90 if tour or advanced else 20}.get(
+                                   "archive_complete": 144, "select": 90 if tour or advanced else 20}.get(
                             game.mode, 0
                         ) * scale_duration
                     last_panel = panel
@@ -458,6 +543,7 @@ def main() -> None:
     subject = preview.add_mutually_exclusive_group()
     subject.add_argument("--tour", action="store_true", help="show the main route and stop before the finale")
     subject.add_argument("--advanced", action="store_true", help="show a hidden relay and all four drills")
+    subject.add_argument("--deep", action="store_true", help="show the new techniques, top trials and archive reward")
     args = parser.parse_args()
     if args.command == "check":
         check()
@@ -466,7 +552,7 @@ def main() -> None:
     elif args.command == "controls-window":
         verify_controls_window()
     else:
-        record(args.output, tour=args.tour, advanced=args.advanced)
+        record(args.output, tour=args.tour, advanced=args.advanced, deep=args.deep)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from math import cos, hypot, sin, tau
 from random import Random
 from typing import TYPE_CHECKING
@@ -20,22 +21,65 @@ GOLD: Color = (177, 123, 78)
 PEARL: Color = (235, 230, 208)
 WATER: Color = (123, 206, 197)
 INK: Color = (5, 13, 19)
+VIOLET: Color = (212, 179, 236)
+
+PICKUPS = {
+    "fragment": ("Signal fragment", BRASS),
+    "relic": ("Rig relic", BRASS),
+    "memo": ("Crew memo", WATER),
+    "core": ("Signal core", VIOLET),
+}
+PICKUP_TILES = {"*": "fragment", "r": "relic", "m": "memo", "a": "core"}
 
 EFFECT_LIFETIME = {
     "break": 27,
     "fragment": 37,
+    "relic": 42,
+    "memo": 44,
+    "core": 56,
     "recharge": 21,
     "secret": 42,
     "win": 57,
     "hyper_dash": 24,
     "wave_dash": 24,
     "wall_bounce": 24,
+    "coyote_jump": 24,
+    "neutral_jump": 24,
+    "super_dash": 30,
+    "charge_launch": 36,
 }
-_ADVANCED_ACCENTS = {"hyper_dash": BRASS, "wave_dash": WATER, "wall_bounce": PEARL}
+_ADVANCED_ACCENTS = {
+    "hyper_dash": BRASS, "wave_dash": WATER, "wall_bounce": PEARL,
+    "coyote_jump": GOLD, "neutral_jump": WATER,
+    "super_dash": BRASS, "charge_launch": VIOLET,
+}
 
 
 def _diamond(canvas: pygame.Surface, x: int, y: int, radius: int, color: Color, width: int = 1) -> None:
     pygame.draw.polygon(canvas, color, ((x, y - radius), (x + radius, y), (x, y + radius), (x - radius, y)), width)
+
+
+def draw_pickup(canvas: pygame.Surface, kind: str, x: int, y: int) -> None:
+    """Keep each tiny object identifiable by silhouette as well as color."""
+    _, color = PICKUPS[kind]
+    if kind == "relic":
+        pygame.draw.arc(canvas, GOLD, (x - 4, y - 4, 9, 9), 0.26, 5.81, 2)
+        pygame.draw.line(canvas, color, (x - 2, y - 3), (x + 2, y - 3))
+        pygame.draw.line(canvas, color, (x - 2, y + 2), (x + 1, y + 2))
+        pygame.draw.line(canvas, PEARL, (x + 2, y - 1), (x + 4, y - 1))
+    elif kind == "memo":
+        pygame.draw.polygon(canvas, color, ((x - 3, y - 4), (x + 1, y - 4), (x + 3, y - 2),
+                                           (x + 3, y + 3), (x - 3, y + 3)))
+        pygame.draw.line(canvas, INK, (x - 2, y), (x + 1, y))
+        pygame.draw.line(canvas, INK, (x - 2, y + 2), (x, y + 2))
+        pygame.draw.line(canvas, PEARL, (x - 2, y - 3), (x + 1, y - 3))
+    elif kind == "core":
+        pygame.draw.polygon(canvas, color, ((x, y - 5), (x + 2, y - 1), (x + 4, y), (x + 2, y + 1),
+                                           (x, y + 4), (x - 2, y + 1), (x - 4, y), (x - 2, y - 1)))
+        pygame.draw.line(canvas, PEARL, (x, y - 2), (x, y + 1))
+    else:
+        _diamond(canvas, x, y, 3, color)
+        canvas.set_at((x, y), PEARL)
 
 
 def _center(cue: FeedbackCue) -> Point:
@@ -66,6 +110,13 @@ class CueEffects:
     def local(self, game: CampaignGame, kind: str) -> VisualCue | None:
         event = self.active(game, kind, game.room.id)
         return event if event is not None and event.tick > game.room_started else None
+
+    @staticmethod
+    def latest_local(game: CampaignGame, kinds: Collection[str]) -> VisualCue | None:
+        return next((event for event in reversed(game.visual_cues)
+                     if event.cue.kind in kinds and event.room_id == game.room.id
+                     and event.tick > game.room_started
+                     and 0 <= game.ticks - event.tick < EFFECT_LIFETIME[event.cue.kind]), None)
 
     def retain_departure(self, game: CampaignGame, old_room: str, old_frame: pygame.Surface) -> None:
         self._secret = self.active(game, "secret", old_room)
@@ -110,6 +161,8 @@ class CueEffects:
                 self._break(canvas, cue, age, ceramic)
             elif kind in {"fragment", "recharge"}:
                 self._orbit(canvas, cue, age)
+            elif kind in PICKUPS:
+                self._collect(canvas, cue, age)
             elif kind == "win":
                 self.beacon(canvas, event, game.ticks, True)
             elif kind == "secret":
@@ -126,6 +179,10 @@ class CueEffects:
         elif cue.kind == "recharge":
             pygame.draw.line(canvas, BRASS, (x, y - 4), (x, y + 4))
             pygame.draw.line(canvas, BRASS, (x - 4, y), (x + 4, y))
+        elif cue.kind in PICKUPS:
+            _, tint = PICKUPS[cue.kind]
+            pygame.draw.lines(canvas, tint, False, ((x - 5, y - 1), (x - 5, y - 5), (x - 1, y - 5)))
+            pygame.draw.lines(canvas, tint, False, ((x + 1, y + 5), (x + 5, y + 5), (x + 5, y + 1)))
         elif cue.kind in _ADVANCED_ACCENTS:
             dx, dy = _direction(cue)
             color = _ADVANCED_ACCENTS[cue.kind]
@@ -179,27 +236,72 @@ class CueEffects:
         if age < 13:
             _diamond(canvas, x, y, 3 if fragment else 4, BRASS)
 
+    def _collect(self, canvas: pygame.Surface, cue: FeedbackCue, age: int) -> None:
+        x, y = _center(cue)
+        kind = cue.kind
+        color = PICKUPS[kind][1]
+        if kind == "relic":
+            for index in range(6):
+                angle = index * tau / 6 + 0.2
+                r = 4 + age * (0.17 + index % 3 * 0.10)
+                px = round(x + r * cos(angle))
+                py = round(y + r * sin(angle) + age * age * 0.008)
+                ink = color if age < 19 else GOLD
+                pygame.draw.line(canvas, ink, (px, py), (px + 1, py - 2 if age < 16 else py))
+            if 4 <= age < 22:
+                radius = 4 + age // 4
+                pygame.draw.arc(canvas, GOLD, (x - radius, y - radius, radius * 2 + 1, radius * 2 + 1), 0.18, 5.62)
+        elif kind == "memo":
+            for index, basis in enumerate((-4, 0, 4)):
+                offset = basis + round(sin(age * 0.27 + index) * 4)
+                px, py = x + offset, y - 3 - age * (index + 3) // 8
+                span = max(1, 4 - age // 10)
+                pygame.draw.line(canvas, PEARL if index == 1 and age < 22 else color, (px, py), (px + span, py - 1))
+        else:
+            self._sonar(canvas, (x, y), age, color)
+            if age < 33:
+                length = 7 + min(age, 22) // 2
+                pygame.draw.line(canvas, color, (x, y - length), (x, y + length // 2))
+                pygame.draw.line(canvas, PEARL, (x - length // 2, y), (x + length // 2, y))
+        if age < 17:
+            draw_pickup(canvas, kind, x, y - age // 5)
+
     @staticmethod
     def _launch(canvas: pygame.Surface, cue: FeedbackCue, age: int) -> None:
         x, y = _center(cue)
         dx, dy = _direction(cue)
-        color = _ADVANCED_ACCENTS[cue.kind] if age < 16 else GOLD
-        rays = 3 if cue.kind == "wall_bounce" else 5
+        kind = cue.kind
+        color = _ADVANCED_ACCENTS[kind] if age < 16 else GOLD
+        if kind in {"coyote_jump", "neutral_jump"}:
+            rise = 2 + age // 2
+            r = 4 + age // 3
+            px, py = round(x + dx * rise), round(y + dy * rise)
+            if kind == "coyote_jump":
+                pygame.draw.lines(canvas, color, False, ((x - 5, y + 4), (x + 2, y + 4), (x + 4, y + 6)))
+                pygame.draw.line(canvas, PEARL if age < 8 else color, (px, py), (px, py + 3))
+            else:
+                pygame.draw.arc(canvas, color, (px - r, py - r, r * 2 + 1, r * 2 + 1), 0.23, 2.81)
+                pygame.draw.arc(canvas, color, (px - r, py - r, r * 2 + 1, r * 2 + 1), 3.56, 6.04)
+            return
+        burst = kind in {"super_dash", "charge_launch"}
+        rays = 3 if kind == "wall_bounce" else 7 if burst else 5
         spread = 1 + age * 0.055
         for index in range(rays):
             offset = (index - (rays - 1) / 2) * spread
             drift = 2 + age * (0.31 + index / 28)
             tip_x, tip_y = x - dx * drift - dy * offset, y - dy * drift + dx * offset
-            length = 5 - min(4, age // 5) + index % 2
+            length = (10 if burst else 5) - min(4, age // 5) + index % 2
             start = round(tip_x - dx * length), round(tip_y - dy * length)
             tip = round(tip_x), round(tip_y)
-            if cue.kind == "wave_dash":
+            if kind == "wave_dash":
                 mid = round(tip_x - dx * length / 2 - dy * 2), round(tip_y - dy * length / 2 + dx * 2)
                 pygame.draw.lines(canvas, color, False, (start, mid, tip))
             else:
                 pygame.draw.line(canvas, color, start, tip)
-        if cue.kind == "wall_bounce" and age < 11:
+        if kind == "wall_bounce" and age < 11:
             pygame.draw.circle(canvas, PEARL, (x, y), 2 + age // 3, 1)
+        elif kind == "charge_launch" and age < 21:
+            _diamond(canvas, x, y, 4 + age // 2, color)
 
     @staticmethod
     def _sonar(canvas: pygame.Surface, center: Point, age: int, color: Color) -> None:
