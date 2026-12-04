@@ -1,0 +1,84 @@
+# 潮汐信标 · TideLight
+
+一座沉默了十一年的基站突然发出求救信号，发信人用的是你的声音。操控维修无人机 KEEL-7 穿过水下设施，修复信标，查清回声从哪里来。
+
+《潮汐信标》是用 Python 和 pygame-ce 制作的原创精准平台游戏。战役包含三章 **12 间主线房间**、**2 间隐藏房**和 **1 间额外挑战房**。测深图组织选区，灯与无线电短句提示路线。画面采用 320×180 像素画布，游戏模拟固定在 60 Hz。界面和对白为英文。
+
+[观看当前版本预览](潮汐信标-细节预览.mp4) · [设置与自定义键位](#设置与自定义键位)
+
+## 启动
+
+在本项目已配置的工作区运行 `.venv/bin/python -m tidelight`。在新的工作区，用 Python 3.12 或更新版本执行以下命令。
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[test]'
+python -m tidelight
+```
+
+标题画面按 `Enter` 出发或继续。按 `Tab` 打开测深图，用左右键沿路线移动，上下键切换深度，`Enter` 进入选中的已解锁房间。按 `J` 查看信号档案。读对白时按 `Enter` 或互动键翻页，`Esc` 关闭。每过一间房，按 `Enter` 进入下一间。死亡时先显示受击效果，再经暗场和揭幕回到当前房间的起点。房间之间自动保存。
+
+| 默认按键 | 动作 |
+| --- | --- |
+| 方向键 / WASD | 移动、指定冲刺方向、抓墙时攀爬 |
+| Z / Space | 跳跃，按住跳得更高。靠墙时可蹬墙 |
+| X | 八向冲刺。松开方向键时朝面向冲刺 |
+| C / Shift | 按住抓墙，配合上下键攀爬 |
+| E | 读取附近终端或进入隐蔽通道 |
+| R / Esc | 重开当前房间 / 暂停或返回 |
+| O | 在标题或暂停界面打开设置 |
+| F1 | 切换物理调试信息 |
+| F2 / F3 / F4 | 辅助冲刺与抓握 / 减少动态效果 / 静音 |
+
+## 设置与自定义键位
+
+在标题或暂停界面按 `O` 打开 **Settings**。用固定的上下键选中一行，按 `Enter` 切换选项或开始捕获新键。支持修改四个方向、跳跃、冲刺、抓墙、互动和重开。自定义键会取代该动作默认的键与别名，并在成功设置时保存。
+
+如果新键已用于其他动作，设置页会显示冲突。捕获时按 `Esc` 可以取消，退出设置也用 `Esc`。选择 **Restore defaults** 可恢复默认键位与辅助、动态、声音选项。菜单用固定的方向键、`Enter` 和 `Esc` 导航。
+
+## 战役与探索
+
+| 区域 | 关卡重点 |
+| --- | --- |
+| 第一章 · The Unanswered Call | 从安静的码头开始，学习跑跳、跨隙、贴墙与冲破裂纹板 |
+| 第二章 · Below the Pressure Line | 借压力喷口和上升水流改变路线，在空中触碰能量中继衔接冲刺 |
+| 第三章 · A Light for the Lost | 在金库、防波堤和天线塔组合动作，打通信标的最后一道封板 |
+
+- 找到信号碎片后，会立即写入存档。探索隐藏通道可以发现额外日志和另一种结局。
+- 留意分岔附近的灯、标线与录音。站里有些旧设备仍会对来客作出回应。
+- 主线全通且收集至少 **8 枚信号碎片**后，选区会开放 **Overpressure**。标准模式的房间成绩会记录为最佳时间，辅助模式同样能解锁进度。
+- macOS 的存档默认位于 `~/Library/Application Support/TideLight/progress.json`。也可以用 `python -m tidelight --save-file /path/to/progress.json` 指定单独的存档用于课堂演示。
+
+## 复现与验收
+
+```sh
+python -m pytest -q
+python -m tools.campaign_demo check
+python -m tools.campaign_demo window
+python -m tools.campaign_demo controls-window
+```
+
+`check` 重放标准主线和包含隐藏回声的全房间路线。`window` 通过真实窗口中的按键处理重放完整路线。`controls-window` 使用临时存档检查改键、冲突、取消、恢复默认、重启读取与死亡重生。安装 FFmpeg 后，可以用 `python -m tools.campaign_demo record --tour '细节预览副本.mp4'` 重录当前版本预览。
+
+## 项目文件与录屏
+
+| 位置 | 内容 |
+| --- | --- |
+| [游戏代码](src/tidelight/) | 模拟、战役、界面、输入、存档和合成音频 |
+| [游戏数据](src/tidelight/data/) | 原创房间和随包分发的点阵字体 |
+| [测试](tests/) | 移动、存档、键位、渲染和通关回归 |
+| [工具](tools/) | 固定输入回放、窗口验收和录屏脚本 |
+| [OpenSpec](openspec/) | 当前规格与历次设计、任务和验收记录 |
+
+- [当前版本预览](潮汐信标-细节预览.mp4)展示点阵字体、键位设置、死亡重生和战役房间，在最终房间前结束。
+- [早期战役录屏](潮汐信标-战役预览.mp4)包含隐藏路线和结局。
+- [初版课堂演示](潮汐信标-演示.mp4)逐段讲解冲刺、蹬墙跳、攀爬和调试界面。
+
+## 初版单房演示
+
+`python -m tidelight --demo` 打开初版课堂关。原始路线依次展示冲刺跨过断桥、蹬墙跳上维修台、抓墙登顶点亮信标。 `python -m tools.demo check` 重放初版 254 步通关，`python -m tools.demo window --seconds 300` 可复验初版窗口。原课堂视频和录制脚本随目录保留。
+
+角色、关卡、对白、场景美术和合成音频均由本项目制作。战役随包提供两套点阵风格字库及原版许可证文本。[Silkscreen 作者库](https://github.com/googlefonts/silkscreen) · [Silkscreen 许可证](src/tidelight/data/fonts/Silkscreen-OFL.txt) · [Tiny5 作者库](https://github.com/Gissio/font_Tiny5) · [Tiny5 许可证](src/tidelight/data/fonts/Tiny5-OFL.txt)
+
+[战役设计](openspec/changes/archive/2026-12-04-tidelight-campaign/design.md)记录三章结构。[精修设计](openspec/changes/archive/2026-12-04-tidelight-polish/design.md)记录美术、导航和交互参考。[字体、过场与键位验收](openspec/changes/archive/2026-12-04-tidelight-controls-and-transitions/tasks.md#验收记录)列出新版操作和成片检查。

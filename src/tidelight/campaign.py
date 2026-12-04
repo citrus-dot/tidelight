@@ -1,0 +1,612 @@
+"""Room progression, story flow, and local campaign progress."""
+
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
+from importlib.resources import files
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import NamedTemporaryFile
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+from .bindings import ACTION_LABELS, CANCEL_KEY, binding_error, decode_bindings, key_name, keys_for
+from .story import CHAPTERS, ENDING, HIDDEN_ENDING, ROOMS, Dialogue, RoomSpec
+from .world import DeathPose, World
+
+
+MAIN_ROOMS = tuple(room for room in ROOMS if not room.secret)
+ROOM_BY_ID = {room.id: room for room in ROOMS}
+ROOM_INDEX = {room.id: index for index, room in enumerate(ROOMS)}
+HIDDEN_RELAYS = frozenset(room.branch for room in ROOMS if room.branch)
+TRIAL_FRAGMENTS = 8
+SAVE_VERSION = 1
+CHART_COLUMNS = 4
+TRANSITION_DURATIONS = {"room": 14, "resume": 8, "menu": 9}
+RESUME_ACTIONS = frozenset(("jump", "dash", "left", "right", "up", "down"))
+_SETTINGS_TOGGLES = {"assist": "Assist", "reduced_motion": "Reduced motion", "muted": "Sound"}
+_SETTINGS_MENU = tuple((_SETTINGS_TOGGLES | ACTION_LABELS | {"defaults": "Restore defaults"}).items())
+
+
+def chart_step(selection: int, horizontal: int = 0, vertical: int = 0) -> int:
+    """Move on the chapter chart, including its shorter optional-room row."""
+    row, column = divmod(selection, CHART_COLUMNS)
+    if vertical:
+        rows = (len(ROOMS) + CHART_COLUMNS - 1) // CHART_COLUMNS
+        next_row = (row + vertical) % rows
+        return min(next_row * CHART_COLUMNS + column, len(ROOMS) - 1)
+
+    first = row * CHART_COLUMNS
+    slots = min(CHART_COLUMNS, len(ROOMS) - first)
+    return first + (column + horizontal) % slots
+
+
+@dataclass(slots=True)
+class Progress:
+    current: str = "dock"
+    cleared: set[str] = field(default_factory=set)
+    fragments: set[str] = field(default_factory=set)
+    logs: set[str] = field(default_factory=set)
+    secrets: set[str] = field(default_factory=set)
+    briefings: set[str] = field(default_factory=set)
+    best: dict[str, int] = field(default_factory=dict)
+    hidden_ending: bool = False
+    assist: bool = False
+    reduced_motion: bool = False
+    muted: bool = False
+    bindings: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def decode(cls, data: object) -> "Progress":
+        if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != SAVE_VERSION:
+            raise ValueError("Unsupported save format")
+        result = cls()
+        current = data.get("current", result.current)
+        if not isinstance(current, str):
+            raise ValueError("Invalid room in save")
+        if current in ROOM_BY_ID and not ROOM_BY_ID[current].secret:
+            result.current = current
+
+        for name in ("cleared", "fragments", "logs", "secrets", "briefings"):
+            values = data.get(name, [])
+            if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+                raise ValueError(f"Invalid {name} in save")
+            known = HIDDEN_RELAYS if name == "secrets" else ROOM_BY_ID
+            setattr(result, name, set(values).intersection(known))
+
+        best = data.get("best", {})
+        if not isinstance(best, dict) or not all(type(ticks) is int and ticks > 0 for ticks in best.values()):
+            raise ValueError("Invalid room times in save")
+        result.best = {room: ticks for room, ticks in best.items() if room in ROOM_BY_ID}
+
+        for name in ("hidden_ending", "assist", "reduced_motion", "muted"):
+            value = data.get(name, False)
+            if type(value) is not bool:
+                raise ValueError(f"Invalid {name} in save")
+            setattr(result, name, value)
+        result.bindings = decode_bindings(data.get("bindings"))
+        return result
+
+    def encode(self) -> dict[str, object]:
+        return {
+            "version": SAVE_VERSION,
+            "current": self.current,
+            "cleared": sorted(self.cleared),
+            "fragments": sorted(self.fragments),
+            "logs": sorted(self.logs),
+            "secrets": sorted(self.secrets),
+            "briefings": sorted(self.briefings),
+            "best": dict(sorted(self.best.items())),
+            "hidden_ending": self.hidden_ending,
+            "assist": self.assist,
+            "reduced_motion": self.reduced_motion,
+            "muted": self.muted,
+            "bindings": dict(sorted(self.bindings.items())),
+        }
+
+
+def default_save_path() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "TideLight" / "progress.json"
+    data_home = os.environ.get("LOCALAPPDATA" if sys.platform == "win32" else "XDG_DATA_HOME")
+    parent = Path(data_home) if data_home else Path.home() / ".local" / "share"
+    return parent / "TideLight" / "progress.json"
+
+
+_SAVE_SCALARS = ("current", "assist", "reduced_motion", "muted")
+_DISCOVERIES = ("cleared", "fragments", "logs", "secrets", "briefings")
+
+
+def _saved_scalars(progress: Progress) -> dict[str, str | bool]:
+    return {name: getattr(progress, name) for name in _SAVE_SCALARS}
+
+
+def _merge_discoveries(target: Progress, source: Progress) -> None:
+    for name in _DISCOVERIES:
+        getattr(target, name).update(getattr(source, name))
+    for room, ticks in source.best.items():
+        target.best[room] = min(ticks, target.best.get(room, ticks))
+    target.hidden_ending |= source.hidden_ending
+
+
+@contextmanager
+def _save_lock(path: Path) -> Iterator[None]:
+    # Atomic replacement changes the save's inode. Lock a stable sibling file.
+    lock_path = path.with_name(f".{path.name}.lock")
+    with lock_path.open("a+b") as stream:
+        descriptor = stream.fileno()
+        if sys.platform == "win32":
+            stream.seek(0)
+            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                stream.seek(0)
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+
+
+class SaveFile:
+    """Merge independent session progress and replace the save atomically."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.warning = ""
+        self._read_failed = False
+        self._baseline = _saved_scalars(Progress())
+        self._binding_baseline: dict[str, int] = {}
+
+    def _read_disk(self) -> Progress:
+        try:
+            return Progress.decode(json.loads(self.path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return Progress()
+
+    def _warn_unreadable(self) -> None:
+        self._read_failed = True
+        self.warning = "Cannot read save. Progress is session-only."
+
+    def read(self) -> Progress:
+        try:
+            progress = self._read_disk()
+        except (OSError, ValueError):
+            self._warn_unreadable()
+            return Progress()
+        self._read_failed = False
+        self.warning = ""
+        self._baseline = _saved_scalars(progress)
+        self._binding_baseline = dict(progress.bindings)
+        return progress
+
+    def write(self, progress: Progress) -> None:
+        if self._read_failed:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with _save_lock(self.path):
+                try:
+                    latest = self._read_disk()
+                except (OSError, ValueError):
+                    self._warn_unreadable()
+                    return
+
+                desired = _saved_scalars(progress)
+                for name, value in desired.items():
+                    if value != self._baseline[name]:
+                        setattr(latest, name, value)
+                bindings = dict(latest.bindings)
+                for action in ACTION_LABELS:
+                    key = progress.bindings.get(action)
+                    if key == self._binding_baseline.get(action):
+                        continue
+                    if key is None:
+                        bindings.pop(action, None)
+                    else:
+                        bindings[action] = key
+                binding_conflict = decode_bindings(bindings) != bindings
+                if not binding_conflict:
+                    latest.bindings = bindings
+                _merge_discoveries(latest, progress)
+                self._replace(latest)
+                self._baseline = desired
+                if binding_conflict:
+                    progress.bindings = dict(latest.bindings)
+                self._binding_baseline = dict(progress.bindings)
+                _merge_discoveries(progress, latest)
+            self.warning = "Key conflict. Kept saved bindings." if binding_conflict else ""
+        except OSError:
+            self.warning = "Cannot write save. Progress is session-only."
+
+    def _replace(self, progress: Progress) -> None:
+        staged = None
+        try:
+            with NamedTemporaryFile(
+                dir=self.path.parent, prefix=".tidelight-", encoding="utf-8", mode="w", delete=False
+            ) as stream:
+                staged = Path(stream.name)
+                json.dump(progress.encode(), stream, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            staged.replace(self.path)
+        finally:
+            if staged is not None:
+                with suppress(OSError):
+                    staged.unlink(missing_ok=True)
+
+
+def load_room(room: RoomSpec | str) -> World:
+    room_id = room.id if isinstance(room, RoomSpec) else room
+    filename = f"campaign-{ROOM_BY_ID[room_id].id}.txt"
+    world = World.from_text(files("tidelight").joinpath("data", filename).read_text(encoding="utf-8"))
+    world.responsive_input = True
+    return world
+
+
+class CampaignGame:
+    """Present a series of independent World attempts as one saved campaign."""
+
+    campaign = True
+    rooms = ROOMS
+    chapters = CHAPTERS
+    death_duration = 34
+
+    def __init__(self, save: SaveFile | None = None) -> None:
+        self.save = save
+        self.progress = save.read() if save is not None else Progress()
+        self.room = MAIN_ROOMS[0]
+        self.world = load_room(self.room)
+        self.mode = "title"
+        self.debug = False
+        self.ticks = 0
+        self.selection = ROOM_INDEX[self.resume_id]
+        self.run_ticks = 0
+        self.run_deaths = 0
+        self.death_pose: DeathPose | None = None
+        self.death_ticks = 0
+        self.settings_index = 0
+        self.settings_capture = False
+        self.story: Dialogue = ()
+        self.story_heading = ""
+        self.story_index = 0
+        self.transition_kind = ""
+        self.transition_duration = 0
+        self.transition_ticks = 0
+        self.audio_events: tuple[str, ...] = ()
+        self._message = ""
+        self._message_ticks = 0
+        self._return_room = ""
+        self._story_return = "play"
+        self._selection_return = "title"
+        self._settings_return = "title"
+        self._resume_actions: frozenset[str] = frozenset()
+        self._briefing_id = ""
+        self._assisted_attempt = False
+
+    @property
+    def presentation_motion(self) -> bool:
+        return not self.progress.reduced_motion
+
+    @property
+    def settings_rows(self) -> tuple[tuple[str, str], ...]:
+        rows = []
+        for action, label in _SETTINGS_MENU:
+            if action in ACTION_LABELS:
+                value = " / ".join(key_name(key) for key in keys_for(action, self.progress.bindings))
+            elif action == "defaults":
+                value = "Enter"
+            else:
+                on = bool(getattr(self.progress, action))
+                if action == "muted":
+                    on = not on
+                value = "On" if on else "Off"
+            rows.append((label, value))
+        return tuple(rows)
+
+    def key_label(self, action: str) -> str:
+        return key_name(keys_for(action, self.progress.bindings)[0])
+
+    def capture_binding(self, key: int) -> None:
+        """Consume the next physical key pressed while a binding row is active."""
+        if self.mode != "settings" or not self.settings_capture:
+            return
+        if key == CANCEL_KEY:
+            self.settings_capture = False
+            self._announce("Binding unchanged.")
+            return
+
+        action, label = _SETTINGS_MENU[self.settings_index]
+        if message := binding_error(self.progress.bindings, action, key):
+            self._announce(message)
+            return
+        self.progress.bindings[action] = key
+        self.settings_capture = False
+        self._persist()
+        self._announce(f"{label}: {key_name(key)}.")
+
+    @property
+    def notice(self) -> str:
+        if self.save is not None and self.save.warning:
+            return self.save.warning
+        return self._message if self._message_ticks else ""
+
+    @property
+    def can_resume(self) -> bool:
+        return bool(self.progress.cleared or self.progress.briefings)
+
+    @property
+    def resume_id(self) -> str:
+        if self.is_unlocked(self.progress.current):
+            return self.progress.current
+        return next((room.id for room in MAIN_ROOMS if room.id not in self.progress.cleared), MAIN_ROOMS[-1].id)
+
+    def is_unlocked(self, room_id: str) -> bool:
+        room = ROOM_BY_ID.get(room_id)
+        if room is None:
+            return False
+        if room_id == "overpressure":
+            return len(self.progress.fragments) >= TRIAL_FRAGMENTS and all(
+                stage.id in self.progress.cleared for stage in MAIN_ROOMS
+            )
+        if room.secret:
+            return room_id in self.progress.secrets
+        return all(stage.id in self.progress.cleared for stage in MAIN_ROOMS[:ROOM_INDEX[room_id]])
+
+    def _persist(self) -> None:
+        if self.save is not None:
+            self.save.write(self.progress)
+
+    def _announce(self, message: str) -> None:
+        self._message = message
+        self._message_ticks = 126
+
+    def _set_setting(self, setting: str, value: bool) -> None:
+        setattr(self.progress, setting, value)
+        if setting == "assist":
+            self.world.assist = value
+            self._assisted_attempt |= value
+
+    def _settings_step(self, pressed: Collection[str]) -> None:
+        if self.settings_capture:
+            if "back" in pressed:
+                self.capture_binding(CANCEL_KEY)
+        elif "back" in pressed:
+            self._message_ticks = 0
+            self._transition(self._settings_return)
+        elif "start" in pressed:
+            action, _ = _SETTINGS_MENU[self.settings_index]
+            if action in ACTION_LABELS:
+                self.settings_capture = True
+                self._message_ticks = 0
+            elif action == "defaults":
+                self.progress.bindings.clear()
+                for setting in _SETTINGS_TOGGLES:
+                    self._set_setting(setting, False)
+                self._persist()
+                self._announce("Defaults restored.")
+            else:
+                self._set_setting(action, not getattr(self.progress, action))
+                self._persist()
+        else:
+            direction = int("down" in pressed) - int("up" in pressed)
+            self.settings_index = (self.settings_index + direction) % len(_SETTINGS_MENU)
+
+    def _transition(self, mode: str, kind: str = "menu") -> None:
+        self.mode = mode
+        self.transition_kind = kind
+        self.transition_duration = TRANSITION_DURATIONS[kind]
+        self.transition_ticks = self.transition_duration
+
+    def _resume(self, pressed: Collection[str], kind: str = "resume") -> None:
+        self._resume_actions = RESUME_ACTIONS.intersection(pressed)
+        self._transition("play", kind)
+
+    def _select(self) -> None:
+        self.selection = ROOM_INDEX[self.room.id if self.mode != "title" else self.resume_id]
+        self._selection_return = self.mode if self.mode in {"pause", "win"} else "title"
+        self._transition("select")
+
+    def _enter(self, room_id: str, *, briefing: bool = True) -> None:
+        self.room = ROOM_BY_ID[room_id]
+        self.world = load_room(self.room)
+        self._resume_actions = frozenset()
+        self.death_pose = None
+        self.death_ticks = 0
+        self.world.assist = self.progress.assist
+        self._assisted_attempt = self.progress.assist
+        if self.room.id in self.progress.fragments:
+            self.world.fragments.update(
+                (col, row) for row, line in enumerate(self.world.tiles)
+                for col, tile in enumerate(line) if tile == "*"
+            )
+        self._transition("play", "room")
+        self._message_ticks = 0
+        if not self.room.secret and self.progress.current != room_id:
+            self.progress.current = room_id
+            self._persist()
+        if briefing and self.room.briefing and room_id not in self.progress.briefings:
+            self._show_story(self.room.title, self.room.briefing, briefing_id=room_id)
+
+    def _show_story(
+        self, heading: str, lines: Dialogue, *, after: str = "play", briefing_id: str = ""
+    ) -> None:
+        self.story = lines
+        self.story_heading = heading
+        self.story_index = 0
+        self._story_return = after
+        self._briefing_id = briefing_id
+        self._transition("log")
+
+    def _close_story(self, pressed: Collection[str] = ()) -> None:
+        briefing = bool(self._briefing_id)
+        if briefing:
+            self.progress.briefings.add(self._briefing_id)
+            self._briefing_id = ""
+            self._persist()
+        if self._story_return == "play":
+            self._resume(pressed, "room" if briefing else "resume")
+        else:
+            self._transition(self._story_return)
+
+    def _journal(self) -> None:
+        pages = tuple(
+            (room.title.upper(), f"{speaker}: {line}")
+            for room in ROOMS if room.id in self.progress.logs
+            for speaker, line in room.terminal
+        )
+        if self.progress.hidden_ending:
+            pages += (("NEREID-3", "We received your roll call. There are six of us."),)
+        self._show_story("Signal Archive", pages or (("ARCHIVE", "No terminal recordings recovered."),), after=self.mode)
+
+    def _finish_room(self) -> None:
+        self.progress.cleared.add(self.room.id)
+        ticks = self.world.elapsed_ticks
+        previous = self.progress.best.get(self.room.id)
+        if not self._assisted_attempt and (previous is None or ticks < previous):
+            self.progress.best[self.room.id] = ticks
+        if self.room.id == MAIN_ROOMS[-1].id:
+            hidden = HIDDEN_RELAYS.issubset(self.progress.cleared)
+            self.progress.hidden_ending |= hidden
+            heading = "A Reply in the Dark" if hidden else "A Light for the Lost"
+            self._show_story(heading, HIDDEN_ENDING if hidden else ENDING, after="win")
+        else:
+            if not self.room.secret:
+                self.progress.current = MAIN_ROOMS[ROOM_INDEX[self.room.id] + 1].id
+            self._transition("room_clear")
+        self._persist()
+
+    def _next_room(self) -> None:
+        if self.room.secret:
+            if self._return_room:
+                parent, self._return_room = self._return_room, ""
+                self._enter(parent, briefing=False)
+            else:
+                self._select()
+        else:
+            self._enter(MAIN_ROOMS[ROOM_INDEX[self.room.id] + 1].id)
+
+    def _play(self, held: Collection[str], pressed: Collection[str]) -> None:
+        if "back" in pressed:
+            self._transition("pause")
+            return
+        if "restart" in pressed:
+            self._enter(self.room.id, briefing=False)
+            return
+
+        previous_deaths = self.world.deaths
+        self.world.step(held, pressed)
+        self.run_ticks += 1
+        self.run_deaths += self.world.deaths - previous_deaths
+        self.audio_events = tuple(self.world.events)
+
+        if self.world.deaths > previous_deaths:
+            self.death_pose = self.world.death_pose
+            self.death_ticks = 0
+            self.mode = "death"
+            return
+
+        if "fragment" in self.world.events and self.room.id not in self.progress.fragments:
+            self.progress.fragments.add(self.room.id)
+            self._persist()
+            self._announce("Signal fragment recovered.")
+        if self.world.won:
+            self._finish_room()
+        elif "secret" in self.world.events and self.room.branch:
+            self._return_room = self.room.id
+            self.progress.secrets.add(self.room.branch)
+            self._persist()
+            self._enter(self.room.branch)
+        elif "log" in self.world.events and self.room.terminal:
+            self.progress.logs.add(self.room.id)
+            self._persist()
+            self._show_story("Recovered Transmission", self.room.terminal)
+
+    def _advance_death(self, pressed: Collection[str]) -> None:
+        if "back" in pressed:
+            self._transition("pause")
+        elif "restart" in pressed:
+            self._enter(self.room.id, briefing=False)
+        elif self.death_ticks + 1 < self.death_duration:
+            self.death_ticks += 1
+        else:
+            self.death_pose = None
+            self.death_ticks = 0
+            self.world.flash_ticks = 0
+            self.mode = "play"
+
+    def step(self, held: Collection[str] = (), pressed: Collection[str] = ()) -> None:
+        self.ticks += 1
+        self.transition_ticks = max(0, self.transition_ticks - 1)
+        self._message_ticks = max(0, self._message_ticks - 1)
+        self.audio_events = ()
+
+        if "debug" in pressed:
+            self.debug = not self.debug
+        for action, setting in (("assist", "assist"), ("motion", "reduced_motion"), ("mute", "muted")):
+            if action in pressed:
+                self._set_setting(setting, not getattr(self.progress, setting))
+                self._persist()
+
+        if self.mode == "play":
+            if self._resume_actions:
+                pressed = self._resume_actions.union(pressed)
+                self._resume_actions = frozenset()
+            self._play(held, pressed)
+        elif self.mode == "death":
+            self._advance_death(pressed)
+        elif self.mode == "settings":
+            self._settings_step(pressed)
+        elif self.mode == "log":
+            if "back" in pressed:
+                self._close_story(pressed)
+            elif "start" in pressed or "interact" in pressed:
+                if self.story_index + 1 == len(self.story):
+                    self._close_story(pressed)
+                else:
+                    self.story_index += 1
+        elif self.mode == "select":
+            if "back" in pressed:
+                self._transition(self._selection_return)
+            elif "start" in pressed:
+                chosen = self.rooms[self.selection].id
+                if self.is_unlocked(chosen):
+                    self._return_room = ""
+                    self._enter(chosen)
+                else:
+                    self._announce("Signal locked. Clear earlier rooms or recover clues.")
+            else:
+                self.selection = chart_step(
+                    self.selection,
+                    horizontal=int("right" in pressed) - int("left" in pressed),
+                    vertical=int("down" in pressed) - int("up" in pressed),
+                )
+        elif "settings" in pressed and self.mode in {"title", "pause"}:
+            self._settings_return = self.mode
+            self.settings_index = 0
+            self.settings_capture = False
+            self._message_ticks = 0
+            self._transition("settings")
+        elif "journal" in pressed and self.mode in {"title", "pause"}:
+            self._journal()
+        elif "select" in pressed or (self.mode == "win" and "start" in pressed):
+            self._select()
+        elif self.mode == "title" and "start" in pressed:
+            self._return_room = ""
+            self._enter(self.resume_id)
+        elif self.mode == "pause" and ("start" in pressed or "back" in pressed):
+            if self.death_pose is not None:
+                self.mode = "death"
+                self.transition_ticks = 0
+            else:
+                self._resume(pressed)
+        elif self.mode == "room_clear" and "start" in pressed:
+            self._next_room()
+        elif "back" in pressed:
+            self._transition("title")

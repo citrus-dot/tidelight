@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tidelight"
+version = "0.4.0"
+description = "A precision platformer about relighting an underwater station."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["pygame-ce>=2.5.8,<3"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+tidelight = "tidelight.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tidelight = ["data/*.txt", "data/fonts/*.ttf", "data/fonts/*-OFL.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,970 @@
+"""Chart room, deep-sea art, and radio console for the TideLight campaign."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from importlib.resources import files
+from io import BytesIO
+from itertools import pairwise
+from math import cos, pi, sin, tau
+from random import Random
+from typing import TYPE_CHECKING
+
+import pygame
+
+from .view import HEIGHT, WIDTH, _time
+from .world import ECHO_PULSE_TICKS, ECHO_TICKS, MAX_ENERGY, TILE_SIZE
+
+if TYPE_CHECKING:
+    from .campaign import CampaignGame
+    from .view import View
+    from .world import World
+
+
+Color = tuple[int, int, int]
+Point = tuple[int, int]
+BLACK: Color = (5, 13, 19)
+INK: Color = (10, 23, 29)
+PAPER: Color = (233, 234, 224)
+MUTED: Color = (167, 188, 186)
+BRASS: Color = (241, 181, 116)
+GOLD: Color = (171, 120, 77)
+FOG: Color = (73, 100, 103)
+CURRENT: Color = (94, 166, 159)
+HAZARD: Color = (240, 145, 107)
+
+
+@dataclass(frozen=True, slots=True)
+class Water:
+    surface: Color
+    deep: Color
+    haze: Color
+    distant: Color
+    shell: Color
+    seam: Color
+    edge: Color
+    line: Color
+
+
+WATERS = (
+    Water((19, 44, 52), (8, 24, 34), (34, 67, 74), (14, 43, 52),
+          (30, 63, 69), (19, 45, 54), (85, 125, 128), (49, 87, 93)),
+    Water((38, 46, 49), (19, 26, 29), (57, 68, 65), (36, 48, 48),
+          (58, 65, 60), (38, 49, 48), (117, 129, 112), (71, 91, 83)),
+    Water((27, 35, 56), (10, 17, 31), (50, 60, 83), (21, 30, 54),
+          (46, 53, 76), (31, 40, 62), (116, 129, 164), (62, 79, 108)),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Landmark:
+    kind: str
+    x: int
+    y: int
+    size: int
+
+
+LANDMARKS = {
+    "dock": Landmark("hangar", 204, 126, 40),
+    "intake": Landmark("bell", 117, 103, 33),
+    "plenum": Landmark("aerial", 237, 115, 36),
+    "service": Landmark("cable", 81, 102, 42),
+    "vent": Landmark("chimneys", 222, 113, 32),
+    "upwell": Landmark("vane", 163, 110, 31),
+    "grid": Landmark("cable", 227, 113, 44),
+    "turbine": Landmark("turbine", 181, 93, 29),
+    "vault": Landmark("racks", 206, 99, 33),
+    "breakwater": Landmark("bell", 255, 109, 30),
+    "spire": Landmark("aerial", 172, 105, 43),
+    "beacon": Landmark("lighthouse", 219, 129, 34),
+    "annex": Landmark("hangar", 110, 99, 30),
+    "observatory": Landmark("turbine", 147, 95, 34),
+    "overpressure": Landmark("chimneys", 166, 116, 35),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Particle:
+    event: str
+    x: float
+    y: float
+    vx: float
+    vy: float
+    tick: int
+    life: int
+
+
+def _pixel_font(filename: str, size: int) -> pygame.font.Font:
+    resource = files("tidelight").joinpath("data", "fonts", filename)
+    return pygame.font.Font(BytesIO(resource.read_bytes()), size)
+
+
+def _mix(a: Color, b: Color, fraction: float) -> Color:
+    return tuple(round(c + (d - c) * fraction) for c, d in zip(a, b, strict=True))
+
+
+def _diamond(surface: pygame.Surface, x: int, y: int, radius: int, color: Color, width: int = 0) -> None:
+    pygame.draw.polygon(surface, color, ((x, y - radius), (x + radius, y), (x, y + radius), (x - radius, y)), width)
+
+
+def _arc_line(surface: pygame.Surface, color: Color, points: list[Point]) -> None:
+    if len(points) > 1:
+        pygame.draw.lines(surface, color, False, points)
+
+
+def _water(chapter: int, seed: int) -> pygame.Surface:
+    colors = WATERS[chapter - 1]
+    art = pygame.Surface((WIDTH, HEIGHT))
+    for y in range(HEIGHT):
+        band = (y // 2) * 2 / HEIGHT
+        pygame.draw.line(art, _mix(colors.surface, colors.deep, band), (0, y), (WIDTH - 1, y))
+
+    random = Random(seed)
+    for lane, color in enumerate((colors.haze, colors.distant, colors.deep)):
+        ridge = []
+        length = 27 + lane * 3
+        for x in range(0, WIDTH + length, length):
+            y = 113 + lane * 16 + random.randrange(-11, 10) + round(sin(x / 45 + lane) * 8)
+            ridge.append((x, y))
+        pygame.draw.polygon(art, color, [*ridge, (WIDTH, HEIGHT), (0, HEIGHT)])
+    for offset in range(23, 126, 17):
+        contour = [(x, offset + round(sin(x / 50 + offset) * 4 + cos(x / 82) * 5)) for x in range(0, WIDTH, 8)]
+        _arc_line(art, _mix(colors.surface, colors.haze, 0.17), contour)
+
+    for _ in range(960):
+        x, y = random.randrange(WIDTH), random.randrange(HEIGHT)
+        actual = art.get_at((x, y))[:3]
+        art.set_at((x, y), _mix(actual, colors.haze, 0.21))
+    return art
+
+
+def _landmark(art: pygame.Surface, landmark: Landmark, colors: Water) -> None:
+    x, y, size = landmark.x, landmark.y, landmark.size
+    structure, trim = colors.distant, _mix(colors.distant, colors.haze, 0.46)
+    kind = landmark.kind
+    if kind == "hangar":
+        pygame.draw.arc(art, trim, (x - size, y - size, size * 2, size * 2), 0, pi, 2)
+        pygame.draw.arc(art, structure, (x - size + 8, y - size + 8, size * 2 - 16, size * 2 - 16), 0, pi, 3)
+        for gap in (-size, -size + 12, size - 12, size):
+            pygame.draw.line(art, structure, (x + gap, y), (x + gap, HEIGHT - 2), 3)
+    elif kind == "bell":
+        pygame.draw.lines(art, trim, False, ((x - 10, 17), (x - 10, y - 30), (x, y - 15)))
+        pygame.draw.ellipse(art, structure, (x - size // 2, y - 17, size, 31))
+        pygame.draw.ellipse(art, trim, (x - size // 2, y - 17, size, 31), 1)
+        pygame.draw.circle(art, colors.deep, (x, y - 3), 7)
+        pygame.draw.circle(art, trim, (x, y - 3), 7, 1)
+        pygame.draw.line(art, trim, (x - 16, y + 12), (x + 16, y + 12))
+    elif kind == "aerial":
+        pygame.draw.polygon(art, structure, ((x - 12, HEIGHT), (x - 1, y - size), (x + 2, y - size), (x + 13, HEIGHT)), 1)
+        for i in range(4):
+            level = y - size + i * 16
+            width = 8 + i * 5
+            pygame.draw.line(art, trim, (x - width, level), (x + width, level))
+            pygame.draw.line(art, structure, (x - width, level), (x + width, level + 16))
+    elif kind == "cable":
+        for lift in (0, 8, 13):
+            points = [(xx, y + lift - round(((xx - x) / 12) ** 2)) for xx in range(x - size, x + size + 58, 4)]
+            _arc_line(art, trim if not lift else structure, points)
+        pygame.draw.line(art, structure, (x - size, y - 22), (x - size, HEIGHT), 5)
+        pygame.draw.line(art, structure, (x + size, y - 15), (x + size, HEIGHT), 3)
+    elif kind == "chimneys":
+        for offset, height in ((-25, 34), (-9, 65), (7, 47), (20, 57)):
+            tower = pygame.Rect(x + offset, y - height, 9, HEIGHT - y + height)
+            pygame.draw.rect(art, structure, tower)
+            pygame.draw.line(art, trim, tower.topleft, tower.topright, 2)
+            pygame.draw.line(art, trim, tower.topleft, (tower.left, tower.bottom))
+    elif kind == "vane":
+        pygame.draw.line(art, structure, (x, 18), (x, HEIGHT), 2)
+        pygame.draw.lines(art, trim, False, ((x - size, y), (x - 11, y - 13), (x + 20, y - 17)))
+        pygame.draw.lines(art, structure, False, ((x - size, y + 19), (x - 4, y + 6), (x + 20, y + 5)), 2)
+    elif kind == "turbine":
+        pygame.draw.circle(art, structure, (x, y), size + 5, 4)
+        pygame.draw.circle(art, trim, (x, y), size, 1)
+        for i in range(4):
+            angle = i * tau / 4 + 0.3
+            a = x + round(cos(angle) * 5), y + round(sin(angle) * 5)
+            b = x + round(cos(angle + 0.32) * (size - 3)), y + round(sin(angle + 0.32) * (size - 3))
+            c = x + round(cos(angle + 0.65) * (size - 4)), y + round(sin(angle + 0.65) * (size - 4))
+            pygame.draw.polygon(art, structure, (a, b, c))
+        pygame.draw.circle(art, trim, (x, y), 6, 1)
+    elif kind == "racks":
+        for column in (-32, -15, 6, 24):
+            pygame.draw.rect(art, structure, (x + column, y - size, 12, 78))
+            for height in (-26, -8, 10, 27):
+                pygame.draw.circle(art, trim, (x + column + 6, y + height), 4, 1)
+    elif kind == "lighthouse":
+        _lighthouse(art, x, y, size / 65, colors, distant=True)
+
+
+def _lighthouse(
+    art: pygame.Surface, x: int, y: int, scale: float, colors: Water, *, distant: bool = False
+) -> Point:
+    def point(dx: int, dy: int) -> Point:
+        return x + round(dx * scale), y + round(dy * scale)
+
+    shell = colors.distant if distant else (25, 44, 48)
+    side = colors.haze if distant else (49, 69, 70)
+    crossbars = colors.haze if distant else (69, 90, 87)
+    pygame.draw.polygon(art, shell, [point(-25, 3), point(-14, -66), point(13, -66), point(21, 3)])
+    pygame.draw.polygon(art, side, [point(-25, 3), point(-14, -66), point(-5, -66), point(-12, 3)])
+    for offset in (-14, -4, 5):
+        pygame.draw.line(art, shell, point(offset, -61), point(offset - 3, 5))
+    for height in (-53, -39, -24, -10):
+        pygame.draw.line(art, crossbars, point(-15, height), point(13, height))
+        pygame.draw.line(art, colors.deep, point(-14, height + 1), point(13, height + 1))
+    for offset in (-21, 15):
+        pygame.draw.line(art, crossbars, point(offset, -63), point(offset - 3, -69))
+    pygame.draw.line(art, crossbars, point(-23, -66), point(25, -66), max(1, round(2 * scale)))
+    pygame.draw.polygon(art, side, [point(-17, -66), point(-17, -87), point(-3, -94), point(15, -84), point(15, -66)])
+    pygame.draw.polygon(art, shell, [point(-21, -84), point(-4, -96), point(19, -84)])
+    pygame.draw.line(art, crossbars, point(-4, -96), point(-3, -106))
+    for offset in (-11, -4, 3):
+        pygame.draw.line(art, colors.deep, point(offset, -84), point(offset, -68), max(1, round(2 * scale)))
+    pygame.draw.line(art, crossbars, point(-36, 4), point(32, 4), max(1, round(2 * scale)))
+    pygame.draw.line(art, colors.deep, point(-46, 8), point(39, 8), max(1, round(3 * scale)))
+    return point(-5, -77)
+
+
+def _drone(
+    surface: pygame.Surface, x: int, y: int, facing: int, charge: bool, pose: int, *, scale: int = 1
+) -> None:
+    def at(dx: int, dy: int) -> Point:
+        return x + dx * facing * scale, y + dy * scale
+
+    body = [at(-5, -2), at(-5, -6), at(-2, -9 - pose), at(4, -9 - pose),
+            at(6, -7 - pose), at(6, -3), at(3, -1), at(-3, -1)]
+    pygame.draw.polygon(surface, BLACK, body)
+    pygame.draw.lines(surface, (105, 141, 140), False, (at(-4, -6), at(-2, -8 - pose), at(4, -8 - pose)))
+    pygame.draw.polygon(surface, (167, 158, 126), (at(-3, -6), at(-1, -7 - pose), at(4, -7 - pose), at(5, -5), at(3, -3), at(-2, -3)))
+    pygame.draw.line(surface, (30, 54, 60), at(0, -6 - pose), at(5, -6 - pose), scale * 2)
+    pygame.draw.line(surface, BRASS if charge else (184, 168, 127), at(3, -6 - pose), at(5, -6 - pose), scale)
+    pygame.draw.line(surface, (114, 132, 119), at(-3, -2), at(2, -2), scale)
+    pygame.draw.line(surface, FOG, at(-1, -9 - pose), at(-1, -11 - pose), scale)
+    pygame.draw.line(surface, GOLD, at(-5, -5), at(-6, -5), scale)
+
+
+class CampaignView:
+    """Keep decorative transitions independent of the campaign's simulation."""
+
+    def __init__(self, view: View) -> None:
+        self.canvas = view.canvas
+        self._scene = view.scene
+        self._plates = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._veil = pygame.Surface((WIDTH, HEIGHT))
+        self._previous_frame = pygame.Surface((WIDTH, HEIGHT))
+        self._transition_frame = pygame.Surface((WIDTH, HEIGHT))
+        self._stream = pygame.Surface((TILE_SIZE, TILE_SIZE), pygame.SRCALPHA)
+        self._stream.fill((30, 112, 99, 62))
+        self._font = _pixel_font("Tiny5-Regular.ttf", 12)
+        self._body = _pixel_font("Tiny5-Regular.ttf", 16)
+        self._caption = _pixel_font("Tiny5-Regular.ttf", 8)
+        self._head = _pixel_font("Silkscreen-Bold.ttf", 16)
+        self._wordmark = _pixel_font("Silkscreen-Bold.ttf", 32)
+        self._title_art, self._lamp = self._build_title()
+        self._chart_art = self._build_chart()
+        self._room_key: tuple[str, tuple[str, ...]] | None = None
+        self._art_cache: dict[str, pygame.Surface] = {}
+        self._objects: list[tuple[str, int, int]] = []
+        self._particles: list[Particle] = []
+        self._last_effect: tuple[World, int] | None = None
+        self._mode = ""
+        self._mode_tick = 0
+        self._previous_mode = ""
+        self._focus_origin: Point = (0, 0)
+        self._focus_target: Point = (0, 0)
+        self._focus_tick = 0
+
+    def _text(
+        self, text: str, x: int, y: int, *, color: Color = PAPER,
+        font: pygame.font.Font | None = None, width: int | None = None,
+    ) -> None:
+        font = font or self._font
+        if width is not None and font.size(text)[0] > width:
+            while text and font.size(text.rstrip() + "...")[0] > width:
+                text = text[:-1]
+            text = text.rstrip() + "..."
+        self.canvas.blit(font.render(text, False, color), (x, y))
+
+    def _right(self, text: str, x: int, y: int, *, color: Color = MUTED) -> None:
+        self._text(text, x - self._caption.size(text)[0], y, color=color, font=self._caption)
+
+    @staticmethod
+    def _wrap(text: str, font: pygame.font.Font, width: int) -> list[str]:
+        lines = []
+        for paragraph in text.splitlines():
+            line = ""
+            for word in paragraph.split():
+                next_line = f"{line} {word}" if line else word
+                if line and font.size(next_line)[0] > width:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = next_line
+            lines.append(line)
+        return lines
+
+    def _command(self, hotkey: str, action: str, x: int, y: int, *, primary: bool = False) -> None:
+        color = BRASS if primary else MUTED
+        self._text(hotkey, x, y + 1, color=color, font=self._caption)
+        advance = self._caption.size(hotkey)[0] + 8
+        if primary:
+            pygame.draw.line(self.canvas, GOLD, (x, y + 13), (x + advance - 7, y + 13))
+        self._text(action, x + advance, y)
+
+    def _shade(self, alpha: int, area: pygame.Rect | None = None) -> None:
+        self._veil.fill(BLACK)
+        self._veil.set_alpha(alpha)
+        if area is None:
+            self.canvas.blit(self._veil, (0, 0))
+        else:
+            self.canvas.blit(self._veil, area.topleft, pygame.Rect(0, 0, area.w, area.h))
+
+    @staticmethod
+    def _motion(game: CampaignGame) -> bool:
+        return getattr(game, "presentation_motion", not game.progress.reduced_motion)
+
+    def draw(self, game: CampaignGame) -> pygame.Surface:
+        if self._mode != game.mode:
+            self._previous_mode = self._mode
+            if self._previous_mode:
+                self._transition_frame.blit(self._previous_frame, (0, 0))
+            self._mode = game.mode
+            self._mode_tick = game.ticks
+            if game.mode == "select":
+                self._focus_origin = self._focus_target = self._node(game.selection)
+        if game.mode == "title":
+            self._title(game)
+        elif game.mode == "select":
+            self._chart(game)
+        elif game.mode == "settings":
+            self._settings(game)
+        elif game.mode == "win":
+            self._ending(game)
+        else:
+            self._level(game)
+            if game.mode == "pause":
+                self._pause(game)
+            elif game.mode == "log":
+                self._radio(game)
+            elif game.mode == "room_clear":
+                self._clear(game)
+        self._blend_transition(game)
+        self._previous_frame.blit(self.canvas, (0, 0))
+        return self.canvas
+
+    def _blend_transition(self, game: CampaignGame) -> None:
+        if not self._previous_mode or not self._motion(game) or game.mode == "death":
+            return
+        age = game.ticks - self._mode_tick
+        duration = 10
+        if age >= duration:
+            return
+        remaining = (1 - age / duration) ** 2
+        if game.mode == "play":
+            if self._previous_mode == "death":
+                self._shade(round(48 * remaining))
+            return
+        # The destination renders first and accepts input immediately. A dim trace of
+        # the outgoing frame clears quickly, including when another scene interrupts it.
+        self._transition_frame.set_alpha(round(130 * remaining))
+        self.canvas.blit(self._transition_frame, (0, 0))
+
+    @staticmethod
+    def _build_title() -> tuple[pygame.Surface, Point]:
+        colors = WATERS[0]
+        art = _water(1, 104)
+        shadow = (12, 34, 40)
+        for index in range(7):
+            x = 161 + 27 * index
+            y = 129 + round(sin(index * 1.7) * 13)
+            pygame.draw.rect(art, shadow, (x, y, 15 + index % 3 * 3, HEIGHT - y))
+            pygame.draw.line(art, (27, 49, 50), (x, y), (x + 15, y))
+        pygame.draw.polygon(art, (19, 45, 49), ((229, 55), (319, 13), (319, 100)))
+        pygame.draw.polygon(art, (31, 54, 53), ((230, 57), (319, 35), (319, 77)))
+        lamp = _lighthouse(art, 245, 158, 1.20, colors)
+        for offset, span in ((11, 35), (19, 50), (27, 65), (43, 82)):
+            pygame.draw.arc(art, (35, 64, 68), (lamp[0] - span, lamp[1] - span, span * 2, span * 2),
+                            -0.2, offset / 44 + 0.3)
+        pygame.draw.lines(art, (37, 60, 60), False, ((264, 154), (285, 150), (317, 156)))
+        pygame.draw.lines(art, (43, 61, 57), False, ((268, 159), (286, 157), (302, 163)))
+        return art, lamp
+
+    @staticmethod
+    def _build_chart() -> pygame.Surface:
+        art = _water(3, 405)
+        for step in range(5):
+            offset = 32 + step * 16
+            points = [(x, offset + round(sin(x / 37 + step * 0.26) * 5)) for x in range(0, WIDTH, 7)]
+            _arc_line(art, (43, 61, 76), points)
+        for x in range(17, WIDTH, 14):
+            pygame.draw.line(art, (42, 59, 70), (x, 124), (x, 126))
+        return art
+
+    def _lamp_light(self, tick: int, live: bool) -> None:
+        x, y = self._lamp
+        pygame.draw.ellipse(self.canvas, (64, 76, 64), (x - 11, y - 7, 22, 15), 1)
+        pygame.draw.circle(self.canvas, GOLD, (x, y), 6 if live else 4)
+        pygame.draw.circle(self.canvas, BRASS, (x, y), 3)
+        self.canvas.set_at((x, y - 1), PAPER)
+        if live:
+            offset = round(sin(tick * tau / 260) * 11)
+            pygame.draw.line(self.canvas, (84, 92, 69), (x + 4, y - 1), (WIDTH - 2, y + offset))
+
+    def _shortcuts(self, game: CampaignGame, y: int) -> None:
+        progress = game.progress
+        for x, name, state in ((16, "F2 Assist", "on" if progress.assist else "off"),
+                               (112, "F3 Motion", "low" if progress.reduced_motion else "full"),
+                               (217, "F4 Sound", "off" if progress.muted else "on")):
+            self._text(f"{name} {state}", x, y, color=MUTED, font=self._caption)
+
+    def _title(self, game: CampaignGame) -> None:
+        self.canvas.blit(self._title_art, (0, 0))
+        self._lamp_light(game.ticks, self._motion(game))
+        pygame.draw.line(self.canvas, GOLD, (17, 30), (49, 30))
+        self._text("TideLight", 14, 38, font=self._wordmark)
+        self._text("The missing signal", 18, 83, color=MUTED, font=self._body)
+        self._command("Enter", "Continue dive" if game.can_resume else "Begin dive", 18, 111, primary=True)
+        self._command("Tab", "Sector chart", 18, 135)
+        self._command("J", "Signal archive", 121, 135)
+        self._command("O", "Settings", 236, 135)
+        if game.notice:
+            self._text(game.notice, 17, 14, color=BRASS, width=220)
+        self._shade(172, pygame.Rect(0, 157, WIDTH, 23))
+        self._shortcuts(game, 164)
+
+    @staticmethod
+    def _node(index: int) -> Point:
+        row, col = divmod(index, 4)
+        return 163 + 42 * col, 43 + 22 * row
+
+    def _focus(self, target: Point, game: CampaignGame) -> Point:
+        tick = game.ticks
+        if not self._motion(game):
+            self._focus_target = self._focus_origin = target
+            return target
+        fraction = max(0, min(1, (tick - self._focus_tick) / 8))
+        elapsed = 1 - (1 - fraction) ** 3
+        x = round(self._focus_origin[0] + (self._focus_target[0] - self._focus_origin[0]) * elapsed)
+        y = round(self._focus_origin[1] + (self._focus_target[1] - self._focus_origin[1]) * elapsed)
+        if target != self._focus_target:
+            self._focus_origin, self._focus_target, self._focus_tick = (x, y), target, tick
+        return x, y
+
+    def _chart(self, game: CampaignGame) -> None:
+        self.canvas.blit(self._chart_art, (0, 0))
+        self._shade(90)
+        self._text("Sector chart", 15, 7, font=self._head)
+        self._right("Arrows to navigate", 304, 15)
+        for row in range(4):
+            start = row * 4
+            items = game.rooms[start:start + 4]
+            y = self._node(start)[1]
+            if row == 3:
+                label = "Side channels"
+                line_color = FOG
+            else:
+                label = game.chapters[row]
+                line_color = WATERS[row].line
+            self._text(label, 16, y - 7, color=MUTED, width=136)
+            points = [self._node(start + col) for col in range(len(items))]
+            for a, b in pairwise(points):
+                pygame.draw.line(self.canvas, line_color, a, b)
+            for index, (room, (x, row_y)) in enumerate(zip(items, points, strict=True), start=start):
+                unlocked = game.is_unlocked(room.id)
+                cleared = room.id in game.progress.cleared
+                color = BRASS if index == game.selection else MUTED if unlocked else FOG
+                pygame.draw.circle(self.canvas, INK, (x, row_y), 5)
+                if row == 3:
+                    _diamond(self.canvas, x, row_y, 4, color, 0 if cleared else 1)
+                else:
+                    pygame.draw.circle(self.canvas, color, (x, row_y), 3, 0 if cleared else 1)
+                if room.id in game.progress.fragments:
+                    self.canvas.set_at((x, row_y - 6), BRASS)
+        target = self._node(game.selection)
+        x, y = self._focus(target, game)
+        focus_color = GOLD if (x, y) == target else _mix(INK, GOLD, 0.55)
+        pygame.draw.circle(self.canvas, focus_color, (x, y), 8, 1)
+        pygame.draw.circle(self.canvas, BRASS, target, 5, 1)
+
+        room = game.rooms[game.selection]
+        allowed = game.is_unlocked(room.id)
+        if allowed:
+            title = room.title
+            best = game.progress.best.get(room.id)
+            detail = f"Best {_time(best)}" if best else room.hint
+        elif room.secret:
+            title = "Uncharted relay"
+            detail = ("Clear all main rooms and find 8 fragments." if room.id == "overpressure"
+                      else "Find a hidden passage in the station.")
+        else:
+            title = "Uncharted station"
+            detail = "Clear the preceding room to chart this dive."
+        self._shade(204, pygame.Rect(0, 121, WIDTH, 59))
+        pygame.draw.line(self.canvas, FOG, (16, 122), (304, 122))
+        self._text(title, 16, 125, font=self._body, width=188)
+        self._text(game.notice or detail, 16, 142, color=MUTED, width=283)
+        fragments = len(game.progress.fragments)
+        main = tuple(stage for stage in game.rooms if not stage.secret)
+        cleared = sum(stage.id in game.progress.cleared for stage in main)
+        self._right(f"{cleared}/{len(main)} charted   {fragments} fragments", 304, 128)
+        if allowed:
+            self._command("Enter", "Dive", 16, 161, primary=True)
+        self._command("Esc", "Return", 234, 161)
+
+    def _settings(self, game: CampaignGame) -> None:
+        self.canvas.blit(self._chart_art, (0, 0))
+        self._shade(185)
+        self._text("Settings", 16, 8, font=self._head)
+        pygame.draw.line(self.canvas, FOG, (16, 33), (304, 33))
+
+        rows = game.settings_rows
+        index = game.settings_index
+        capture = game.settings_capture
+        self._right(f"{index + 1}/{len(rows)}", 304, 14)
+        visible = 8
+        first = min(max(0, index - 3), max(0, len(rows) - visible))
+        for offset, (label, value) in enumerate(rows[first:first + visible]):
+            y = 39 + offset * 12
+            selected = first + offset == index
+            if selected:
+                pygame.draw.rect(self.canvas, (29, 51, 54), (16, y, 288, 13))
+                pygame.draw.line(self.canvas, BRASS, (16, y), (16, y + 12))
+            self._text(label, 25, y - 1, color=PAPER if selected else MUTED, width=139)
+            if selected and capture:
+                value = "Waiting for key..."
+            self._text(value, 173, y - 1, color=BRASS if selected else MUTED, width=121)
+
+        if len(rows) > visible:
+            height = 94
+            pygame.draw.line(self.canvas, FOG, (311, 39), (311, 39 + height))
+            thumb_top = 39 + round(height * first / len(rows))
+            thumb_bottom = 39 + round(height * (first + visible) / len(rows))
+            pygame.draw.line(self.canvas, BRASS, (311, thumb_top), (311, thumb_bottom))
+
+        pygame.draw.line(self.canvas, FOG, (16, 139), (304, 139))
+        if game.notice or capture:
+            feedback = game.notice or "Press an unused key."
+            for line, message in enumerate(self._wrap(feedback, self._caption, 288)):
+                self._text(message, 16, 144 + line * 8, color=BRASS, font=self._caption)
+        if capture:
+            self._command("Esc", "Cancel", 245, 162)
+        else:
+            self._command("Up / Down", "Select", 16, 162)
+            self._command("Enter", "Change", 130, 162, primary=True)
+            self._command("Esc", "Return", 232, 162)
+
+    def _prepare_room(self, game: CampaignGame, colors: Water) -> None:
+        world = game.world
+        room_id = game.room.id
+        self._room_key = room_id, world.tiles
+        if room_id not in self._art_cache:
+            seed = sum(ord(letter) * i for i, letter in enumerate(room_id, start=1))
+            art = _water(game.room.chapter, seed)
+            _landmark(art, LANDMARKS[room_id], colors)
+            self._art_cache[room_id] = art
+        self._plates.fill((0, 0, 0, 0))
+        self._objects.clear()
+        self._particles.clear()
+        self._last_effect = None
+        for row, cells in enumerate(world.tiles):
+            for col, tile in enumerate(cells):
+                if tile == "#":
+                    self._plate(world, col, row, colors)
+                elif tile != ".":
+                    self._objects.append((tile, col * TILE_SIZE, row * TILE_SIZE))
+
+    def _plate(self, world: World, col: int, row: int, colors: Water) -> None:
+        x, y = col * TILE_SIZE, row * TILE_SIZE
+        pygame.draw.rect(self._plates, colors.shell, (x, y, TILE_SIZE, TILE_SIZE))
+        top = row == 0 or world.tiles[row - 1][col] != "#"
+        left = col == 0 or world.tiles[row][col - 1] != "#"
+        right = col == world.width - 1 or world.tiles[row][col + 1] != "#"
+        if top:
+            pygame.draw.line(self._plates, colors.edge, (x, y), (x + 7, y))
+            pygame.draw.line(self._plates, colors.line, (x, y + 1), (x + 7, y + 1))
+        if left:
+            pygame.draw.line(self._plates, colors.edge, (x, y), (x, y + 7))
+        if right:
+            pygame.draw.line(self._plates, colors.line, (x + 7, y), (x + 7, y + 7))
+        if row % 3 == 1 and col % 2 == 0:
+            pygame.draw.line(self._plates, colors.seam, (x + 1, y + 5), (x + 7, y + 5))
+        if (col * 3 + row * 5) % 11 == 0:
+            self._plates.set_at((x + 4, y + 3), colors.line)
+            self._plates.set_at((x + 5, y + 4), colors.seam)
+
+    def _level(self, game: CampaignGame) -> None:
+        world = game.world
+        colors = WATERS[game.room.chapter - 1]
+        if (game.room.id, world.tiles) != self._room_key:
+            self._prepare_room(game, colors)
+        moving = self._motion(game)
+        ticks = world.elapsed_ticks if moving else 0
+        self._scene.blit(self._art_cache[game.room.id], (0, 0))
+        if moving:
+            self._silt(ticks, colors)
+        for tile, x, y in self._objects:
+            if tile == "U":
+                self._current(x, y, ticks)
+        self._scene.blit(self._plates, (0, 0))
+        for tile, x, y in self._objects:
+            if tile != "U":
+                self._entity(tile, x, y, game, colors, ticks)
+        if moving:
+            self._effects(world, colors)
+        else:
+            self._particles.clear()
+            self._last_effect = (world, world.elapsed_ticks)
+        if game.death_pose is None:
+            self._pilot(game, moving, colors)
+        else:
+            self._death_pilot(game, moving, colors)
+        amount = min(2, (world.shake_ticks + 2) // 4) if moving else 0
+        if world.shake_ticks % 2:
+            amount = -amount
+        dx, dy = world.shake_dir
+        self.canvas.fill(colors.deep)
+        self.canvas.blit(self._scene, (round(dx * amount), round(dy * amount)))
+        if game.death_pose is not None:
+            self._death_shade(game, moving)
+        elif moving and game.mode == "play" and game.transition_ticks:
+            self._arrive(game, colors)
+        self._hud(game, colors)
+
+    def _silt(self, ticks: int, colors: Water) -> None:
+        shade = _mix(colors.haze, colors.surface, 0.2)
+        for particle in range(18):
+            x = (particle * 67 + ticks // (15 + particle % 5)) % WIDTH
+            y = (particle * 47 - ticks // (9 + particle % 4)) % HEIGHT
+            if y > 22:
+                self._scene.set_at((x, y), shade)
+
+    def _current(self, x: int, y: int, ticks: int) -> None:
+        self._scene.blit(self._stream, (x, y))
+        offset = (3 + x // TILE_SIZE - ticks // 5) % TILE_SIZE
+        if 0 < offset < 6:
+            py = y + offset
+            pygame.draw.lines(self._scene, CURRENT, False, ((x + 1, py + 2), (x + 3, py), (x + 5, py + 2)))
+
+    def _entity(self, tile: str, x: int, y: int, game: CampaignGame, colors: Water, ticks: int) -> None:
+        target = self._scene
+        world = game.world
+        col, row = x // TILE_SIZE, y // TILE_SIZE
+        cx, cy = x + 4, y + 4
+        if tile == "^":
+            pygame.draw.polygon(target, HAZARD, ((x, y + 7), (cx, y + 1), (x + 7, y + 7)))
+            pygame.draw.line(target, (138, 83, 64), (x, y + 7), (x + 7, y + 7))
+        elif tile == "P":
+            pygame.draw.line(target, colors.edge, (x + 1, y + 7), (x + 6, y + 7))
+        elif tile == "%" and (col, row) not in world.broken:
+            pygame.draw.rect(target, colors.seam, (x, y, 8, 8))
+            pygame.draw.rect(target, GOLD, (x, y, 8, 8), 1)
+            pygame.draw.lines(target, BRASS, False, ((x + 3, y), (x + 5, cy), (x + 2, cy + 1), (x + 4, y + 7)))
+        elif tile == "B":
+            pygame.draw.arc(target, GOLD, (x - 4, y - 4, 17, 17), 0.3, 2.7, 1)
+            pygame.draw.polygon(target, colors.edge, ((x - 2, y + 8), (x, y + 4), (x + 8, y + 4), (x + 10, y + 8)))
+            _diamond(target, cx, cy - 1, 4, BRASS)
+            target.set_at((cx, cy - 2), PAPER)
+        elif tile == "*" and (col, row) not in world.fragments:
+            bob = ticks // 18 % 2
+            _diamond(target, cx, cy - bob, 3, BRASS, 1)
+            target.set_at((cx, cy - bob), PAPER)
+        elif tile == "E":
+            ready = world.relay_ready(col, row)
+            pygame.draw.rect(target, colors.seam, (x, y, 8, 8))
+            _diamond(target, cx, cy, 3, BRASS if ready else colors.edge, 0 if ready else 1)
+            if ready:
+                pygame.draw.line(target, BLACK, (cx + 1, cy - 2), (cx - 1, cy + 2))
+        elif tile == "J":
+            pygame.draw.rect(target, GOLD, (x, y + 6, 8, 2))
+            pygame.draw.lines(target, BRASS, False, ((x + 2, cy + 1), (cx, y + 1), (x + 6, cy + 1)))
+            if ticks and ticks // 4 % 3:
+                target.set_at((cx, y - 2 - ticks // 3 % 4), BRASS)
+        elif tile == "o":
+            pygame.draw.line(target, GOLD, (cx, cy + 2), (cx, y + 7))
+            pygame.draw.line(target, BRASS, (cx - 1, cy + 1), (cx + 1, cy + 1))
+        elif tile == "~":
+            pygame.draw.lines(target, colors.edge, False, ((x + 1, cy + 1), (cx, cy + 4), (x + 6, cy + 1)))
+        elif tile in "L?!":
+            self._interactable(tile, x, y, world, colors, ticks)
+
+    def _interactable(self, tile: str, x: int, y: int, world: World, colors: Water, ticks: int) -> None:
+        target = self._scene
+        cell = x // TILE_SIZE, y // TILE_SIZE
+        active = world.near_secret_at
+        cx, cy = x + 4, y + 4
+        if tile == "L":
+            active = world.near_log_at if active is None else None
+            pygame.draw.rect(target, colors.seam, (x + 1, y, 6, 8))
+            pygame.draw.rect(target, colors.edge, (x + 1, y, 6, 8), 1)
+            pygame.draw.line(target, BRASS, (x + 3, y + 2), (x + 5, y + 2))
+            target.set_at((x + 3, y + 4), colors.edge)
+        elif tile == "?":
+            pygame.draw.arc(target, colors.edge, (x, y - 2, 8, 12), 0, tau, 1)
+            _diamond(target, cx, cy, 1, GOLD)
+        else:
+            if active is None and world.near_log_at is None:
+                active = getattr(world, "near_echo_at", None)
+            pygame.draw.circle(target, colors.edge, (cx, cy), 2, 1)
+            pygame.draw.line(target, colors.edge, (cx, cy + 2), (cx, y + 7))
+            self._echo(target, cx, cy, world, cell, ticks)
+        if active == cell:
+            pygame.draw.line(target, BRASS, (x + 2, y - 3), (x + 6, y - 3))
+
+    @staticmethod
+    def _echo(target: pygame.Surface, x: int, y: int, world: World, cell: Point, ticks: int) -> None:
+        remaining = getattr(world, "echo_ticks", 0)
+        if not remaining or getattr(world, "echo_at", None) != cell:
+            return
+        if not ticks:
+            _diamond(target, x, y - 6, 2, BRASS)
+            return
+        elapsed = ECHO_TICKS - remaining
+        for pulse in ECHO_PULSE_TICKS:
+            phase = elapsed - pulse
+            if 0 <= phase < 12:
+                pygame.draw.circle(target, GOLD if phase > 6 else BRASS, (x, y - 3), 6 + phase // 2, 1)
+
+    def _effects(self, world: World, colors: Water) -> None:
+        tick = world.elapsed_ticks
+        step = world, tick
+        if self._last_effect and (self._last_effect[0] is not world or tick < self._last_effect[1]):
+            self._particles.clear()
+        if step != self._last_effect:
+            self._last_effect = step
+            rng = Random(tick * 29 + int(world.player.x))
+            player = world.player
+            x = player.x + player.w / 2
+            for event in dict.fromkeys(world.events):
+                if event not in {"dash", "jump", "wall_jump", "land", "jet", "recharge", "fragment", "break", "win"}:
+                    continue
+                y = player.y + (player.h - 1 if event in {"land", "jet", "jump"} else 5)
+                count = 3 if event in {"land", "jump", "wall_jump"} else 6
+                self._particles.extend(
+                    Particle(event, x, y, rng.uniform(-1.1, 1.1), rng.uniform(-0.85, 0.15), tick,
+                             rng.randrange(8, 16)) for _ in range(count)
+                )
+        self._particles = [particle for particle in self._particles if tick - particle.tick < particle.life]
+        for particle in self._particles:
+            age = tick - particle.tick
+            px = round(particle.x + particle.vx * age)
+            py = round(particle.y + particle.vy * age + 0.017 * age * age)
+            if -2 <= px < WIDTH and -2 <= py < HEIGHT:
+                color = GOLD if particle.event in {"fragment", "break", "jet", "recharge"} else colors.edge
+                pygame.draw.rect(self._scene, color, (px, py, 2 if age < 5 else 1, 1))
+
+    def _pilot(self, game: CampaignGame, moving: bool, colors: Water) -> None:
+        world = game.world
+        player = world.player
+        x, y = round(player.x + player.w / 2), round(player.y + player.h)
+        pose = 0
+        if moving and world.jump_flash_ticks:
+            pose = 1
+        elif moving and any(part.event == "land" and world.elapsed_ticks - part.tick < 4 for part in self._particles):
+            pose = -1
+        if moving:
+            for index, (tx, ty) in enumerate(world.trail):
+                pygame.draw.rect(self._scene, GOLD if index > 3 else colors.edge,
+                                 (round(tx) + 2, round(ty) + 5, 2 + index // 2, 1))
+        if player.state == "dash":
+            dx, dy = world.shake_dir
+            pygame.draw.line(self._scene, BRASS, (x - round(4 * dx), y - 5 - round(4 * dy)),
+                             (x - round(9 * dx), y - 5 - round(9 * dy)), 1)
+        elif player.state == "climb":
+            grip_x = x + player.facing * 5
+            pygame.draw.line(self._scene, colors.edge, (grip_x, y - 4), (grip_x, y - 7))
+        _drone(self._scene, x, y, player.facing, player.dash_ready, pose)
+        if game.debug:
+            pygame.draw.rect(self._scene, BRASS, (round(player.x), round(player.y), player.w, player.h), 1)
+
+    def _death_pilot(self, game: CampaignGame, moving: bool, colors: Water) -> None:
+        pose = game.death_pose
+        player = game.world.player
+        assert pose is not None
+        x = min(WIDTH - 7, max(7, round(pose.x + player.w / 2)))
+        y = min(HEIGHT - 6, max(12, round(pose.y + player.h)))
+        age = game.death_ticks
+        if not moving:
+            _drone(self._scene, x, y, pose.facing, False, -1)
+            _diamond(self._scene, x, y - 7, 8, GOLD, 1)
+            return
+        if age >= game.death_duration - 9:
+            self._pilot(game, False, colors)
+            return
+        if age > 12:
+            return
+
+        drop = max(0, age - 3)
+        sole = min(HEIGHT + 6, y + round(drop * drop * 0.22))
+        _drone(self._scene, x + round(drop * pose.facing / 4), sole, pose.facing, False, -1)
+        for index in range(8):
+            angle = (index + 0.3) * tau / 8
+            drift = 4 + age * (0.7 + index % 3 / 7)
+            spark_x = round(x + cos(angle) * drift)
+            spark_y = round(y - 5 + sin(angle) * drift + age * age / 34)
+            pygame.draw.rect(self._scene, BRASS if index % 3 == 0 else GOLD,
+                             (spark_x, spark_y, 2 if age < 5 else 1, 1))
+
+    def _death_shade(self, game: CampaignGame, moving: bool) -> None:
+        age = game.death_ticks
+        reveal = game.death_duration - 9
+        if not moving:
+            alpha = 100
+        elif age < reveal:
+            alpha = round(255 * min(1, max(0, (age - 7) / 9)))
+        else:
+            alpha = round(255 * (1 - (age - reveal) / 9) ** 2)
+        if alpha:
+            self._shade(alpha)
+        if game.mode == "death" and (not moving or 5 <= age < reveal):
+            width = self._head.size("Signal lost")[0]
+            self._text("Signal lost", (WIDTH - width) // 2, 73, font=self._head)
+            label = "Returning to the launch point"
+            width = self._font.size(label)[0]
+            self._text(label, (WIDTH - width) // 2, 102, color=MUTED)
+
+    def _arrive(self, game: CampaignGame, colors: Water) -> None:
+        kind = getattr(game, "transition_kind", "room")
+        duration = max(1, getattr(game, "transition_duration", 14))
+        progress = 1 - min(1, game.transition_ticks / duration)
+        fraction = 1 - (1 - progress) ** 2
+        if kind == "resume":
+            self._shade(round(70 * (1 - fraction)))
+        else:
+            gap = round(40 * fraction)
+            edge = 40 - gap
+            if edge > 0:
+                self._shade(108, pygame.Rect(0, 0, WIDTH, edge))
+                self._shade(108, pygame.Rect(0, HEIGHT - edge, WIDTH, edge))
+            sweep = round(WIDTH * fraction)
+            pygame.draw.line(self.canvas, _mix(colors.deep, colors.edge, 0.35 * (1 - progress)),
+                             (sweep, edge), (sweep, HEIGHT - edge))
+
+    @staticmethod
+    def _guidance(game: CampaignGame) -> str:
+        key = game.key_label("interact")
+        if game.world.near_secret:
+            return f"{key}  Investigate passage"
+        if game.world.near_log:
+            return f"{key}  Listen to the terminal"
+        if getattr(game.world, "echo_ticks", 0):
+            return "Three contacts. A reply."
+        if getattr(game.world, "near_echo", False):
+            return f"{key}  Ping the hydrophone"
+        if game.notice:
+            return game.notice
+        return game.room.hint if game.world.elapsed_ticks < 220 else ""
+
+    def _hud(self, game: CampaignGame, colors: Water) -> None:
+        world = game.world
+        self._shade(192, pygame.Rect(0, 0, WIDTH, 15))
+        pygame.draw.line(self.canvas, colors.line, (9, 14), (311, 14))
+        self._text(game.room.title, 9, 1, width=113)
+        self._text(_time(game.run_ticks), 126, 2, color=MUTED, font=self._caption)
+        ready = world.player.dash_ready
+        _diamond(self.canvas, 194, 7, 4, BRASS if ready else MUTED, 0 if ready else 1)
+        grip = min(20, max(0, round(20 * world.player.energy / MAX_ENERGY)))
+        pygame.draw.line(self.canvas, colors.edge, (207, 8), (227, 8))
+        if grip:
+            pygame.draw.line(self.canvas, BRASS if grip < 4 else MUTED, (207, 7), (207 + grip, 7))
+        self._right(f"F {len(game.progress.fragments)}   Loss {game.run_deaths}", 310, 2)
+        if game.mode != "play":
+            return
+        if game.debug:
+            self._debug(world)
+            return
+        guide = self._guidance(game)
+        if guide:
+            interactive = guide.startswith(f"{game.key_label('interact')}  ")
+            self._text(guide, 9, 17, color=BRASS if interactive else MUTED, width=297)
+        if world.elapsed_ticks < 220 and game.room.id == "dock":
+            self._right("Esc pause", 311, 169)
+
+    def _debug(self, world: World) -> None:
+        player = world.player
+        area = pygame.Rect(8, 19, 182, 39)
+        self._shade(235, area)
+        pygame.draw.rect(self.canvas, FOG, area, 1)
+        self._text(f"{player.state}  VX {player.vx:+.0f}  VY {player.vy:+.0f}", 13, 23,
+                   color=BRASS, font=self._caption)
+        self._text(f"Dash {world.dash_ticks}  Freeze {world.freeze_ticks}  Cooldown {world.dash_cooldown}",
+                   13, 34, font=self._caption)
+        self._text(f"Jump buffer {world.jump_buffer_ticks}  Edge grace {world.coyote_ticks}",
+                   13, 45, font=self._caption)
+
+    def _pause(self, game: CampaignGame) -> None:
+        self._shade(211)
+        self._text("Dive paused", 36, 30, font=self._head)
+        self._text(game.room.title, 38, 63, color=MUTED)
+        pygame.draw.line(self.canvas, FOG, (38, 82), (281, 82))
+        self._command("Enter / Esc", "Resume", 38, 94, primary=True)
+        self._command("Tab", "Sector chart", 38, 119)
+        self._command("J", "Archive", 147, 119)
+        self._command("O", "Settings", 224, 119)
+        roles = (("jump", "Jump"), ("dash", "Dash"), ("grab", "Grab"),
+                 ("interact", "Use"), ("restart", "Reset"))
+        bindings = "  ".join(f"{game.key_label(action)} {label}" for action, label in roles)
+        for offset, line in enumerate(self._wrap(bindings, self._caption, 244)):
+            self._text(line, 38, 140 + offset * 9, color=MUTED, font=self._caption)
+        self._shortcuts(game, 164)
+
+    def _radio(self, game: CampaignGame) -> None:
+        self._shade(157)
+        speaker, text = game.story[game.story_index]
+        font = self._body
+        lines = self._wrap(text, font, 267)
+        if len(lines) > 5:
+            font = self._font
+            lines = self._wrap(text, font, 267)
+        leading = font.get_linesize() + 1
+        top = min(87, 100 - (len(lines) - 1) * leading)
+        self._shade(249, pygame.Rect(0, top, WIDTH, HEIGHT - top))
+        pygame.draw.line(self.canvas, FOG, (16, top), (303, top))
+        pygame.draw.line(self.canvas, GOLD, (16, top), (43, top))
+        self._text(game.story_heading, 21, top + 6, color=MUTED, font=self._caption, width=222)
+        self._text(speaker, 20, top + 19, color=BRASS, width=232)
+        self._right(f"{game.story_index + 1}/{len(game.story)}", 302, top + 6)
+        drift = 0 if not self._motion(game) else game.ticks // 7
+        for index in range(11):
+            amplitude = 1 + round(abs(sin((index + drift) * 0.9)) * (1 + index % 3))
+            x = 268 + index * 3
+            center = top + 26
+            pygame.draw.line(self.canvas, GOLD, (x, center - amplitude), (x, center + amplitude))
+        for index, line in enumerate(lines):
+            self._text(line, 20, top + 38 + index * leading, font=font)
+        self._command(f"Enter / {game.key_label('interact')}",
+                      "Next" if game.story_index + 1 < len(game.story) else "Close", 20, 160, primary=True)
+        self._command("Esc", "Close", 240, 160)
+
+    def _clear(self, game: CampaignGame) -> None:
+        self._shade(194)
+        if self._motion(game):
+            phase = min(1, (game.ticks - self._mode_tick) / 11)
+            bar = round(20 * (1 - (1 - phase) ** 2))
+            if bar:
+                self._shade(127, pygame.Rect(0, 0, WIDTH, bar))
+                self._shade(127, pygame.Rect(0, HEIGHT - bar, WIDTH, bar))
+        _diamond(self.canvas, 34, 52, 6, BRASS, 1)
+        self._text("Signal recovered", 48, 34, font=self._head)
+        self._text(game.room.title, 49, 71, color=MUTED, font=self._body)
+        pygame.draw.line(self.canvas, FOG, (49, 97), (273, 97))
+        self._text(f"{_time(game.world.elapsed_ticks)}    Losses {game.world.deaths}", 49, 106, font=self._caption)
+        self._command("Enter", "Continue", 49, 131, primary=True)
+        self._command("Tab", "Chart", 188, 131)
+
+    def _ending(self, game: CampaignGame) -> None:
+        self.canvas.blit(self._title_art, (0, 0))
+        self._lamp_light(game.ticks, self._motion(game))
+        hidden = game.progress.hidden_ending
+        if hidden:
+            self._text("A reply in", 16, 21, font=self._head)
+            self._text("the dark", 16, 44, font=self._head)
+            self._text("Nereid-3 answered the roll call.", 18, 73, color=MUTED)
+        else:
+            self._text("Signal restored", 16, 26, font=self._head)
+            self._text("The station has a voice again.", 18, 65, color=MUTED)
+        pygame.draw.line(self.canvas, GOLD, (18, 90), (56, 90))
+        self._text(f"Dive time {_time(game.run_ticks)}", 18, 100, font=self._caption)
+        self._text(f"{len(game.progress.fragments)} fragments   {game.run_deaths} losses", 18, 119, color=MUTED, font=self._caption)
+        self._text(f"{len(game.progress.logs)} logs   {len(game.progress.secrets)} side channels", 18, 134, color=MUTED, font=self._caption)
+        self._command("Enter", "Sector chart", 18, 158, primary=True)
+        self._command("Esc", "Return", 147, 158)

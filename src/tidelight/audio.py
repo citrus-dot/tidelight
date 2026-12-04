@@ -1,0 +1,162 @@
+"""Original synthesized score and effects, with silent-device fallback."""
+
+from array import array
+from dataclasses import dataclass
+from math import exp, sin, tau
+from typing import TYPE_CHECKING
+
+import pygame
+
+from .world import ECHO_PULSE_TICKS, TICK_HZ
+
+if TYPE_CHECKING:
+    from .campaign import CampaignGame
+
+
+RATE = 22_050
+SCORE_GAIN = 0.28
+CROSSFADE_MS = 460
+
+
+@dataclass(frozen=True, slots=True)
+class Tone:
+    duration: float
+    start: float
+    end: float
+    overtone: float
+    volume: float = 0.30
+    pulses: tuple[float, ...] = (0.0,)
+
+
+EFFECTS = {
+    "jump": Tone(0.09, 174, 282, 0.16, 0.23),
+    "wall_jump": Tone(0.12, 211, 376, 0.24, 0.29),
+    "land": Tone(0.08, 92, 53, 0.15, 0.13),
+    "dash": Tone(0.17, 196, 70, 0.53, 0.44),
+    "jet": Tone(0.24, 86, 395, 0.31, 0.37),
+    "recharge": Tone(0.17, 410, 677, 0.26, 0.35, (0.0, 0.085)),
+    "death": Tone(0.21, 142, 43, 0.31, 0.32),
+    "break": Tone(0.13, 123, 49, 0.73, 0.29),
+    "fragment": Tone(0.22, 498, 660, 0.27, 0.36, (0.0, 0.12)),
+    "log": Tone(0.12, 353, 403, 0.26, 0.22),
+    "secret": Tone(0.38, 240, 540, 0.41, 0.39),
+    "win": Tone(0.46, 298, 460, 0.31, 0.35, (0.0, 0.16)),
+    "echo": Tone(0.13, 616, 470, 0.39, 0.53, tuple(tick / TICK_HZ for tick in ECHO_PULSE_TICKS)),
+    "focus": Tone(0.045, 394, 299, 0.18, 0.12),
+    "page": Tone(0.058, 322, 235, 0.18, 0.12),
+}
+
+SCORES = (
+    (55.0, 82.41, 130.81, 164.81),
+    (48.99, 73.42, 116.54, 146.83),
+    (65.41, 98.0, 155.56, 196.0),
+)
+
+
+def effect_samples(tone: Tone) -> array:
+    pulse = array("h")
+    phase = 0.0
+    for tick in range(round(tone.duration * RATE)):
+        t = tick / RATE
+        blend = t / tone.duration
+        phase += tau * (tone.start + (tone.end - tone.start) * blend) / RATE
+        envelope = min(1.0, t * 230, (tone.duration - t) * 75) * exp(-2.6 * blend)
+        signal = sin(phase) + tone.overtone * sin(phase * 1.51) * exp(-4 * blend)
+        pulse.append(round(signal * envelope * 9600))
+    if tone.pulses == (0.0,):
+        return pulse
+
+    samples = array("h", [0]) * (round(tone.pulses[-1] * RATE) + len(pulse))
+    for index, delay in enumerate(tone.pulses):
+        start = round(delay * RATE)
+        gain = 0.88 ** index
+        for frame, value in enumerate(pulse, start):
+            samples[frame] += round(gain * value)
+    return samples
+
+
+def score_samples(chapter: int) -> array:
+    bass, fifth, low_bell, high_bell = SCORES[chapter - 1]
+    duration = 12
+    # Whole cycles keep the low voices continuous when the buffer loops.
+    bass, fifth = round(bass * duration) / duration, round(fifth * duration) / duration
+    samples = array("h")
+    for tick in range(duration * RATE):
+        t = tick / RATE
+        tide = 0.67 + 0.21 * sin(tau * t / duration)
+        bed = (0.58 * sin(tau * bass * t) + 0.29 * sin(tau * fifth * t)) * tide
+        beat = t % 3
+        bell_frequency = low_bell if int(t // 3) in {0, 3} else high_bell
+        phase = tau * bell_frequency * beat
+        bell = (sin(phase) + 0.26 * sin(phase * 2.03)) * min(1.0, beat * 8) * exp(-2.7 * beat)
+        samples.append(round((bed + bell * 0.29) * 9600))
+    return samples
+
+
+class CueTracker:
+    """Add quiet focus and page cues to the same events used by the recorder."""
+
+    def __init__(self) -> None:
+        self._previous = ("", -1, -1)
+
+    def events(self, game: "CampaignGame") -> tuple[str, ...]:
+        mode, index, page = self._previous
+        cursor = game.settings_index if game.mode == "settings" else game.selection
+        self._previous = (game.mode, cursor, game.story_index)
+        cues = dict.fromkeys(game.audio_events)
+        if mode == game.mode and mode in {"select", "settings"} and index != cursor:
+            cues["focus"] = None
+        if mode == game.mode == "log" and page != game.story_index:
+            cues["page"] = None
+        return tuple(cues)
+
+
+class Audio:
+    def __init__(self) -> None:
+        self._effects: dict[str, pygame.mixer.Sound] = {}
+        self._ambience: dict[int, pygame.mixer.Sound] = {}
+        self._channels: tuple[pygame.mixer.Channel, ...] = ()
+        self._active = 0
+        self._chapter = 0
+        self._gain = SCORE_GAIN
+        self._cues = CueTracker()
+        try:
+            pygame.mixer.init(frequency=RATE, size=-16, channels=1, buffer=512, allowedchanges=0)
+            if pygame.mixer.get_init() == (RATE, -16, 1):
+                pygame.mixer.set_reserved(2)
+                self._channels = pygame.mixer.Channel(0), pygame.mixer.Channel(1)
+                # Prepare on startup, away from the first playable frame of each chapter.
+                for chapter in range(1, len(SCORES) + 1):
+                    self._ambience[chapter] = pygame.mixer.Sound(buffer=score_samples(chapter).tobytes())
+                for event, tone in EFFECTS.items():
+                    sound = pygame.mixer.Sound(buffer=effect_samples(tone).tobytes())
+                    sound.set_volume(tone.volume)
+                    self._effects[event] = sound
+        except pygame.error:
+            self._channels = ()
+
+    def tick(self, game: "CampaignGame") -> None:
+        if not self._channels:
+            return
+        cues = self._cues.events(game)
+        if game.progress.muted:
+            if self._chapter:
+                pygame.mixer.stop()
+                self._chapter = 0
+            return
+
+        chapter = game.room.chapter
+        target = SCORE_GAIN * (0.48 if game.mode in {"log", "pause", "settings", "death"} else 1.0)
+        self._gain += (target - self._gain) * 0.14
+        if chapter != self._chapter:
+            if self._chapter:
+                self._channels[self._active].fadeout(CROSSFADE_MS)
+                self._active = 1 - self._active
+            self._channels[self._active].play(self._ambience[chapter], loops=-1, fade_ms=CROSSFADE_MS)
+            self._chapter = chapter
+        self._channels[self._active].set_volume(self._gain)
+
+        for event in cues:
+            sound = self._effects.get(event)
+            if sound is not None:
+                sound.play()
