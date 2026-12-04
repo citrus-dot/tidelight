@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 import pygame
 
+from .story import CHART_ROWS
+from .tide_effects import CueEffects
 from .view import HEIGHT, WIDTH, _time
 from .world import ECHO_PULSE_TICKS, ECHO_TICKS, MAX_ENERGY, TILE_SIZE
 
@@ -80,7 +82,18 @@ LANDMARKS = {
     "annex": Landmark("hangar", 110, 99, 30),
     "observatory": Landmark("turbine", 147, 95, 34),
     "overpressure": Landmark("chimneys", 166, 116, 35),
+    "hyper-lock": Landmark("cable", 156, 81, 54),
+    "wave-tank": Landmark("vane", 190, 108, 39),
+    "bounce-shaft": Landmark("aerial", 159, 97, 43),
+    "surge-lock": Landmark("turbine", 184, 104, 41),
 }
+_CHART_POINTS = {
+    room.id: (163 + column * 42, 36 + row * 18)
+    for row, rooms in enumerate(CHART_ROWS)
+    for column, room in enumerate(rooms)
+}
+_TECHNIQUES = (("hyper_dash", "H"), ("wave_dash", "W"), ("wall_bounce", "B"))
+_TECHNIQUE_NAMES = {"hyper_dash": "Hyperdash", "wave_dash": "Wavedash", "wall_bounce": "Wall bounce"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +266,7 @@ class CampaignView:
         self._veil = pygame.Surface((WIDTH, HEIGHT))
         self._previous_frame = pygame.Surface((WIDTH, HEIGHT))
         self._transition_frame = pygame.Surface((WIDTH, HEIGHT))
+        self._cues = CueEffects((WIDTH, HEIGHT))
         self._stream = pygame.Surface((TILE_SIZE, TILE_SIZE), pygame.SRCALPHA)
         self._stream.fill((30, 112, 99, 62))
         self._font = _pixel_font("Tiny5-Regular.ttf", 12)
@@ -270,6 +284,9 @@ class CampaignView:
         self._mode = ""
         self._mode_tick = 0
         self._previous_mode = ""
+        self._presented_room = ""
+        self._spawn: Point = (0, 0)
+        self._arrival_radio = False
         self._focus_origin: Point = (0, 0)
         self._focus_target: Point = (0, 0)
         self._focus_tick = 0
@@ -324,14 +341,18 @@ class CampaignView:
         return getattr(game, "presentation_motion", not game.progress.reduced_motion)
 
     def draw(self, game: CampaignGame) -> pygame.Surface:
+        if self._presented_room and self._presented_room != game.room.id:
+            self._cues.retain_departure(game, self._presented_room, self._previous_frame)
+        self._presented_room = game.room.id
         if self._mode != game.mode:
             self._previous_mode = self._mode
             if self._previous_mode:
                 self._transition_frame.blit(self._previous_frame, (0, 0))
             self._mode = game.mode
             self._mode_tick = game.ticks
+            self._arrival_radio = game.mode == "log" and self._cues.arrival(game) is not None
             if game.mode == "select":
-                self._focus_origin = self._focus_target = self._node(game.selection)
+                self._focus_origin = self._focus_target = _CHART_POINTS[game.rooms[game.selection].id]
         if game.mode == "title":
             self._title(game)
         elif game.mode == "select":
@@ -354,6 +375,8 @@ class CampaignView:
 
     def _blend_transition(self, game: CampaignGame) -> None:
         if not self._previous_mode or not self._motion(game) or game.mode == "death":
+            return
+        if game.mode == "log" and self._cues.arrival(game) is not None:
             return
         age = game.ticks - self._mode_tick
         duration = 10
@@ -432,11 +455,6 @@ class CampaignView:
         self._shade(172, pygame.Rect(0, 157, WIDTH, 23))
         self._shortcuts(game, 164)
 
-    @staticmethod
-    def _node(index: int) -> Point:
-        row, col = divmod(index, 4)
-        return 163 + 42 * col, 43 + 22 * row
-
     def _focus(self, target: Point, game: CampaignGame) -> Point:
         tick = game.ticks
         if not self._motion(game):
@@ -455,38 +473,40 @@ class CampaignView:
         self._shade(90)
         self._text("Sector chart", 15, 7, font=self._head)
         self._right("Arrows to navigate", 304, 15)
-        for row in range(4):
-            start = row * 4
-            items = game.rooms[start:start + 4]
-            y = self._node(start)[1]
-            if row == 3:
-                label = "Side channels"
-                line_color = FOG
-            else:
+        selected = game.rooms[game.selection]
+        for row, items in enumerate(CHART_ROWS):
+            y = _CHART_POINTS[items[0].id][1]
+            if row < len(game.chapters):
                 label = game.chapters[row]
                 line_color = WATERS[row].line
+            else:
+                label = "Advanced drills" if items[0].advanced else "Side channels"
+                line_color = GOLD if items[0].advanced else FOG
             self._text(label, 16, y - 7, color=MUTED, width=136)
-            points = [self._node(start + col) for col in range(len(items))]
+            points = [_CHART_POINTS[room.id] for room in items]
             for a, b in pairwise(points):
                 pygame.draw.line(self.canvas, line_color, a, b)
-            for index, (room, (x, row_y)) in enumerate(zip(items, points, strict=True), start=start):
+            for room, (x, row_y) in zip(items, points, strict=True):
                 unlocked = game.is_unlocked(room.id)
                 cleared = room.id in game.progress.cleared
-                color = BRASS if index == game.selection else MUTED if unlocked else FOG
+                color = BRASS if room.id == selected.id else MUTED if unlocked else FOG
                 pygame.draw.circle(self.canvas, INK, (x, row_y), 5)
-                if row == 3:
+                if room.advanced:
+                    chevron = ((x - 4, row_y + 3), (x, row_y - 3), (x + 4, row_y + 3))
+                    pygame.draw.polygon(self.canvas, color, chevron, 0 if cleared else 1)
+                elif room.secret:
                     _diamond(self.canvas, x, row_y, 4, color, 0 if cleared else 1)
                 else:
                     pygame.draw.circle(self.canvas, color, (x, row_y), 3, 0 if cleared else 1)
                 if room.id in game.progress.fragments:
                     self.canvas.set_at((x, row_y - 6), BRASS)
-        target = self._node(game.selection)
+        target = _CHART_POINTS[selected.id]
         x, y = self._focus(target, game)
         focus_color = GOLD if (x, y) == target else _mix(INK, GOLD, 0.55)
         pygame.draw.circle(self.canvas, focus_color, (x, y), 8, 1)
         pygame.draw.circle(self.canvas, BRASS, target, 5, 1)
 
-        room = game.rooms[game.selection]
+        room = selected
         allowed = game.is_unlocked(room.id)
         if allowed:
             title = room.title
@@ -496,6 +516,9 @@ class CampaignView:
             title = "Uncharted relay"
             detail = ("Clear all main rooms and find 8 fragments." if room.id == "overpressure"
                       else "Find a hidden passage in the station.")
+        elif room.advanced:
+            title = room.title
+            detail = "Clear Blind Service to start the drills." if room.id == "hyper-lock" else "Clear the preceding drill."
         else:
             title = "Uncharted station"
             detail = "Clear the preceding room to chart this dive."
@@ -504,9 +527,10 @@ class CampaignView:
         self._text(title, 16, 125, font=self._body, width=188)
         self._text(game.notice or detail, 16, 142, color=MUTED, width=283)
         fragments = len(game.progress.fragments)
-        main = tuple(stage for stage in game.rooms if not stage.secret)
+        main = tuple(stage for stage in game.rooms if not stage.optional)
         cleared = sum(stage.id in game.progress.cleared for stage in main)
-        self._right(f"{cleared}/{len(main)} charted   {fragments} fragments", 304, 128)
+        unit = "fragment" if fragments == 1 else "fragments"
+        self._right(f"{cleared}/{len(main)} charted   {fragments} {unit}", 304, 128)
         if allowed:
             self._command("Enter", "Dive", 16, 161, primary=True)
         self._command("Esc", "Return", 234, 161)
@@ -572,6 +596,8 @@ class CampaignView:
                     self._plate(world, col, row, colors)
                 elif tile != ".":
                     self._objects.append((tile, col * TILE_SIZE, row * TILE_SIZE))
+                    if tile == "P":
+                        self._spawn = (col * TILE_SIZE + 4, row * TILE_SIZE + 4)
 
     def _plate(self, world: World, col: int, row: int, colors: Water) -> None:
         x, y = col * TILE_SIZE, row * TILE_SIZE
@@ -614,6 +640,7 @@ class CampaignView:
         else:
             self._particles.clear()
             self._last_effect = (world, world.elapsed_ticks)
+        self._cues.room(self._scene, game, _mix(colors.edge, PAPER, 0.24))
         if game.death_pose is None:
             self._pilot(game, moving, colors)
         else:
@@ -624,11 +651,16 @@ class CampaignView:
         dx, dy = world.shake_dir
         self.canvas.fill(colors.deep)
         self.canvas.blit(self._scene, (round(dx * amount), round(dy * amount)))
+        portal = False
         if game.death_pose is not None:
             self._death_shade(game, moving)
-        elif moving and game.mode == "play" and game.transition_ticks:
-            self._arrive(game, colors)
-        self._hud(game, colors)
+        else:
+            portal = self._cues.reveal(self.canvas, game, self._spawn)
+            if not portal and moving and game.mode == "play" and game.transition_ticks:
+                self._arrive(game, colors)
+        self._hud(game, colors, portal=portal)
+        if game.mode == "play" and not game.debug:
+            self._cue_labels(game)
 
     def _silt(self, ticks: int, colors: Water) -> None:
         shade = _mix(colors.haze, colors.surface, 0.2)
@@ -660,10 +692,14 @@ class CampaignView:
             pygame.draw.rect(target, GOLD, (x, y, 8, 8), 1)
             pygame.draw.lines(target, BRASS, False, ((x + 3, y), (x + 5, cy), (x + 2, cy + 1), (x + 4, y + 7)))
         elif tile == "B":
-            pygame.draw.arc(target, GOLD, (x - 4, y - 4, 17, 17), 0.3, 2.7, 1)
+            armed = world.required_techniques <= world.used_techniques
+            pygame.draw.arc(target, GOLD if armed else colors.line, (x - 4, y - 4, 17, 17), 0.3, 2.7, 1)
             pygame.draw.polygon(target, colors.edge, ((x - 2, y + 8), (x, y + 4), (x + 8, y + 4), (x + 10, y + 8)))
-            _diamond(target, cx, cy - 1, 4, BRASS)
-            target.set_at((cx, cy - 2), PAPER)
+            _diamond(target, cx, cy - 1, 4, BRASS if armed else colors.edge, 0 if armed else 1)
+            if armed:
+                target.set_at((cx, cy - 2), PAPER)
+            else:
+                pygame.draw.line(target, colors.edge, (cx - 1, cy), (cx + 1, cy))
         elif tile == "*" and (col, row) not in world.fragments:
             bob = ticks // 18 % 2
             _diamond(target, cx, cy - bob, 3, BRASS, 1)
@@ -735,7 +771,7 @@ class CampaignView:
             player = world.player
             x = player.x + player.w / 2
             for event in dict.fromkeys(world.events):
-                if event not in {"dash", "jump", "wall_jump", "land", "jet", "recharge", "fragment", "break", "win"}:
+                if event not in {"dash", "jump", "wall_jump", "land", "jet"}:
                     continue
                 y = player.y + (player.h - 1 if event in {"land", "jet", "jump"} else 5)
                 count = 3 if event in {"land", "jump", "wall_jump"} else 6
@@ -749,8 +785,34 @@ class CampaignView:
             px = round(particle.x + particle.vx * age)
             py = round(particle.y + particle.vy * age + 0.017 * age * age)
             if -2 <= px < WIDTH and -2 <= py < HEIGHT:
-                color = GOLD if particle.event in {"fragment", "break", "jet", "recharge"} else colors.edge
+                color = GOLD if particle.event == "jet" else colors.edge
                 pygame.draw.rect(self._scene, color, (px, py, 2 if age < 5 else 1, 1))
+
+    def _cue_labels(self, game: CampaignGame) -> None:
+        fragment = self._cues.local(game, "fragment")
+        if fragment is not None:
+            age = game.ticks - fragment.tick
+            rise = min(7, age // 4) if game.presentation_motion else 0
+            x = min(WIDTH - 20, round(fragment.cue.x + 7))
+            y = max(28, round(fragment.cue.y - 11 - rise))
+            self._text("+1", x, y, color=BRASS, font=self._caption)
+        if game.room.advanced:
+            records = (self._cues.local(game, name) for name in _TECHNIQUE_NAMES)
+            event = max((record for record in records if record is not None), key=lambda item: item.tick, default=None)
+            if event is not None:
+                label = _TECHNIQUE_NAMES[event.cue.kind]
+                width = self._caption.size(label)[0]
+                x = min(WIDTH - width - 4, max(4, round(event.cue.x - width / 2)))
+                y = max(28, round(event.cue.y - 18))
+                self._text(label, x, y, color=BRASS, font=self._caption)
+
+    def _technique_marks(self, game: CampaignGame, x: int, y: int) -> None:
+        for index, (technique, label) in enumerate(_TECHNIQUES):
+            left = x + index * 10
+            active = technique in game.attempt_moves
+            color = BRASS if active else FOG
+            self._text(label, left, y, color=color, font=self._caption)
+            pygame.draw.line(self.canvas, color, (left, y + 8), (left + 3, y + 8))
 
     def _pilot(self, game: CampaignGame, moving: bool, colors: Water) -> None:
         world = game.world
@@ -852,13 +914,15 @@ class CampaignView:
             return f"{key}  Ping the hydrophone"
         if game.notice:
             return game.notice
-        return game.room.hint if game.world.elapsed_ticks < 220 else ""
+        return game.room.hint if game.room.advanced or game.world.elapsed_ticks < 220 else ""
 
-    def _hud(self, game: CampaignGame, colors: Water) -> None:
+    def _hud(self, game: CampaignGame, colors: Water, *, portal: bool = False) -> None:
         world = game.world
         self._shade(192, pygame.Rect(0, 0, WIDTH, 15))
         pygame.draw.line(self.canvas, colors.line, (9, 14), (311, 14))
         self._text(game.room.title, 9, 1, width=113)
+        if game.room.id == "surge-lock":
+            self._technique_marks(game, 92, 2)
         self._text(_time(game.run_ticks), 126, 2, color=MUTED, font=self._caption)
         ready = world.player.dash_ready
         _diamond(self.canvas, 194, 7, 4, BRASS if ready else MUTED, 0 if ready else 1)
@@ -868,14 +932,16 @@ class CampaignView:
             pygame.draw.line(self.canvas, BRASS if grip < 4 else MUTED, (207, 7), (207 + grip, 7))
         self._right(f"F {len(game.progress.fragments)}   Loss {game.run_deaths}", 310, 2)
         if game.mode != "play":
+            if portal and game.mode == "log":
+                self._text("Hidden channel opened", 9, 17, color=BRASS)
             return
         if game.debug:
             self._debug(world)
             return
-        guide = self._guidance(game)
+        guide = "Hidden channel opened" if portal else self._guidance(game)
         if guide:
             interactive = guide.startswith(f"{game.key_label('interact')}  ")
-            self._text(guide, 9, 17, color=BRASS if interactive else MUTED, width=297)
+            self._text(guide, 9, 17, color=BRASS if interactive or portal else MUTED, width=297)
         if world.elapsed_ticks < 220 and game.room.id == "dock":
             self._right("Esc pause", 311, 169)
 
@@ -908,7 +974,10 @@ class CampaignView:
         self._shortcuts(game, 164)
 
     def _radio(self, game: CampaignGame) -> None:
-        self._shade(157)
+        self._shade(63 if self._arrival_radio else 157)
+        beacon = self._cues.local(game, "win")
+        if beacon is not None:
+            self._cues.beacon(self.canvas, beacon, game.ticks, game.presentation_motion)
         speaker, text = game.story[game.story_index]
         font = self._body
         lines = self._wrap(text, font, 267)
@@ -916,8 +985,20 @@ class CampaignView:
             font = self._font
             lines = self._wrap(text, font, 267)
         leading = font.get_linesize() + 1
-        top = min(87, 100 - (len(lines) - 1) * leading)
-        self._shade(249, pygame.Rect(0, top, WIDTH, HEIGHT - top))
+        if self._arrival_radio:
+            font = self._font
+            lines = self._wrap(text, font, 267)
+            leading = font.get_linesize()
+            top = 32
+            text_top = top + 30
+            footer = text_top + len(lines) * leading + 6
+            bottom = min(HEIGHT, footer + 17)
+        else:
+            top = min(87, 100 - (len(lines) - 1) * leading)
+            text_top = top + 38
+            footer = 160
+            bottom = HEIGHT
+        self._shade(249, pygame.Rect(0, top, WIDTH, bottom - top))
         pygame.draw.line(self.canvas, FOG, (16, top), (303, top))
         pygame.draw.line(self.canvas, GOLD, (16, top), (43, top))
         self._text(game.story_heading, 21, top + 6, color=MUTED, font=self._caption, width=222)
@@ -930,10 +1011,10 @@ class CampaignView:
             center = top + 26
             pygame.draw.line(self.canvas, GOLD, (x, center - amplitude), (x, center + amplitude))
         for index, line in enumerate(lines):
-            self._text(line, 20, top + 38 + index * leading, font=font)
+            self._text(line, 20, text_top + index * leading, font=font)
         self._command(f"Enter / {game.key_label('interact')}",
-                      "Next" if game.story_index + 1 < len(game.story) else "Close", 20, 160, primary=True)
-        self._command("Esc", "Close", 240, 160)
+                      "Next" if game.story_index + 1 < len(game.story) else "Close", 20, footer, primary=True)
+        self._command("Esc", "Close", 240, footer)
 
     def _clear(self, game: CampaignGame) -> None:
         self._shade(194)
@@ -943,13 +1024,23 @@ class CampaignView:
             if bar:
                 self._shade(127, pygame.Rect(0, 0, WIDTH, bar))
                 self._shade(127, pygame.Rect(0, HEIGHT - bar, WIDTH, bar))
+        beacon = self._cues.local(game, "win")
+        if beacon is not None:
+            self._cues.beacon(self.canvas, beacon, game.ticks, game.presentation_motion)
         _diamond(self.canvas, 34, 52, 6, BRASS, 1)
-        self._text("Signal recovered", 48, 34, font=self._head)
+        self._text("Drill cleared" if game.room.advanced else "Signal recovered", 48, 34, font=self._head)
         self._text(game.room.title, 49, 71, color=MUTED, font=self._body)
+        if game.room.id == "surge-lock":
+            self._technique_marks(game, 241, 77)
         pygame.draw.line(self.canvas, FOG, (49, 97), (273, 97))
         self._text(f"{_time(game.world.elapsed_ticks)}    Losses {game.world.deaths}", 49, 106, font=self._caption)
-        self._command("Enter", "Continue", 49, 131, primary=True)
-        self._command("Tab", "Chart", 188, 131)
+        if game.notice:
+            self._text(game.notice, 49, 117, color=BRASS, font=self._caption, width=224)
+        if game.room.advanced and game.next_advanced_room is None:
+            self._command("Enter", "Return to chart", 49, 131, primary=True)
+        else:
+            self._command("Enter", "Next drill" if game.room.advanced else "Continue", 49, 131, primary=True)
+            self._command("Tab", "Chart", 188, 131)
 
     def _ending(self, game: CampaignGame) -> None:
         self.canvas.blit(self._title_art, (0, 0))

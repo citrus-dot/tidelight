@@ -3,6 +3,7 @@
 from array import array
 from dataclasses import dataclass
 from math import exp, sin, tau
+from random import Random
 from typing import TYPE_CHECKING
 
 import pygame
@@ -26,6 +27,8 @@ class Tone:
     overtone: float
     volume: float = 0.30
     pulses: tuple[float, ...] = (0.0,)
+    grit: float = 0.0
+    layers: tuple[tuple[float, float, "Tone"], ...] = ()
 
 
 EFFECTS = {
@@ -36,11 +39,34 @@ EFFECTS = {
     "jet": Tone(0.24, 86, 395, 0.31, 0.37),
     "recharge": Tone(0.17, 410, 677, 0.26, 0.35, (0.0, 0.085)),
     "death": Tone(0.21, 142, 43, 0.31, 0.32),
-    "break": Tone(0.13, 123, 49, 0.73, 0.29),
-    "fragment": Tone(0.22, 498, 660, 0.27, 0.36, (0.0, 0.12)),
+    "break": Tone(0.15, 174, 58, 0.84, 0.36, grit=1.1, layers=(
+        (0.035, 0.46, Tone(0.085, 1080, 500, 0.62, grit=0.5)),
+        (0.079, 0.22, Tone(0.075, 680, 280, 0.77, grit=0.8)),
+    )),
+    "fragment": Tone(0.20, 494, 494, 0.37, 0.40, layers=(
+        (0.047, 0.68, Tone(0.24, 659, 659, 0.31)),
+        (0.105, 0.60, Tone(0.29, 988, 988, 0.21)),
+    )),
     "log": Tone(0.12, 353, 403, 0.26, 0.22),
-    "secret": Tone(0.38, 240, 540, 0.41, 0.39),
-    "win": Tone(0.46, 298, 460, 0.31, 0.35, (0.0, 0.16)),
+    "secret": Tone(0.34, 93, 54, 0.61, 0.44, layers=(
+        (0.045, 0.72, Tone(0.25, 590, 470, 0.75)),
+        (0.214, 0.39, Tone(0.27, 510, 402, 0.60)),
+    )),
+    "win": Tone(0.75, 196, 196, 0.26, 0.43, layers=(
+        (0.07, 0.62, Tone(0.64, 294, 294, 0.23)),
+        (0.15, 0.56, Tone(0.62, 392, 392, 0.38)),
+        (0.24, 0.29, Tone(0.54, 587, 587, 0.33)),
+    )),
+    "beacon_locked": Tone(0.13, 229, 156, 0.47, 0.26, (0.0, 0.09)),
+    "hyper_dash": Tone(0.18, 187, 64, 0.72, 0.42, grit=0.4, layers=(
+        (0.022, 0.48, Tone(0.13, 297, 175, 0.53)),
+    )),
+    "wave_dash": Tone(0.20, 345, 141, 0.54, 0.43, layers=(
+        (0.045, 0.61, Tone(0.20, 609, 947, 0.21)),
+    )),
+    "wall_bounce": Tone(0.21, 236, 504, 0.56, 0.41, layers=(
+        (0.0, 0.64, Tone(0.08, 144, 61, 0.89, grit=0.65)),
+    )),
     "echo": Tone(0.13, 616, 470, 0.39, 0.53, tuple(tick / TICK_HZ for tick in ECHO_PULSE_TICKS)),
     "focus": Tone(0.045, 394, 299, 0.18, 0.12),
     "page": Tone(0.058, 322, 235, 0.18, 0.12),
@@ -54,25 +80,30 @@ SCORES = (
 
 
 def effect_samples(tone: Tone) -> array:
+    """Mix a synthesized transient and any delayed pulses or pitched voices."""
     pulse = array("h")
     phase = 0.0
+    noise = Random(372) if tone.grit else None
     for tick in range(round(tone.duration * RATE)):
         t = tick / RATE
         blend = t / tone.duration
         phase += tau * (tone.start + (tone.end - tone.start) * blend) / RATE
         envelope = min(1.0, t * 230, (tone.duration - t) * 75) * exp(-2.6 * blend)
         signal = sin(phase) + tone.overtone * sin(phase * 1.51) * exp(-4 * blend)
+        if noise is not None:
+            signal += noise.uniform(-1, 1) * tone.grit * exp(-9 * blend)
         pulse.append(round(signal * envelope * 9600))
-    if tone.pulses == (0.0,):
+    if tone.pulses == (0.0,) and not tone.layers:
         return pulse
 
-    samples = array("h", [0]) * (round(tone.pulses[-1] * RATE) + len(pulse))
-    for index, delay in enumerate(tone.pulses):
-        start = round(delay * RATE)
-        gain = 0.88 ** index
-        for frame, value in enumerate(pulse, start):
+    tracks = [(round(delay * RATE), 0.88 ** index, pulse) for index, delay in enumerate(tone.pulses)]
+    tracks.extend((round(delay * RATE), gain, effect_samples(layer)) for delay, gain, layer in tone.layers)
+    length = max(start + len(track) for start, _, track in tracks)
+    samples = [0] * length
+    for start, gain, track in tracks:
+        for frame, value in enumerate(track, start):
             samples[frame] += round(gain * value)
-    return samples
+    return array("h", (min(32767, max(-32768, sample)) for sample in samples))
 
 
 def score_samples(chapter: int) -> array:

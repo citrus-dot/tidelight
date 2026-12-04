@@ -2,9 +2,9 @@
 
 import pytest
 
-from tidelight.campaign import MAIN_ROOMS, CampaignGame, Progress, SaveFile, load_room
-from tidelight.story import ROOMS
-from tools.campaign_demo import perform
+from tidelight.campaign import ADVANCED_ROOMS, MAIN_ROOMS, TECHNIQUES, CampaignGame, Progress, SaveFile, load_room
+from tidelight.story import CHART_ROWS, ROOMS
+from tools.campaign_demo import perform, pressure_course, replay
 from tools.campaign_routes import FRAGMENT_ROUTES, LOG_ROUTES, SECRET_ROUTES
 from tools.demo import held_frames
 
@@ -37,7 +37,8 @@ def start(game: CampaignGame) -> None:
 def test_bundled_map_catalog_and_locks() -> None:
     game = CampaignGame()
     assert len(MAIN_ROOMS) == 12
-    assert len(ROOMS) == 15
+    assert len(ROOMS) == 19
+    assert tuple(map(len, CHART_ROWS)) == (4, 4, 4, 3, 4)
     assert {chapter: sum(room.chapter == chapter for room in MAIN_ROOMS) for chapter in (1, 2, 3)} == {
         1: 4, 2: 4, 3: 4,
     }
@@ -96,6 +97,8 @@ def test_branch_unlock_returns_to_main_path_and_persists(tmp_path) -> None:
     assert not game.is_unlocked("annex")
     touch(game, "?", interact=True)
     assert game.room.id == "annex" and game.is_unlocked("annex")
+    arrival = game.visual_cues[-1]
+    assert (arrival.room_id, arrival.cue.kind, arrival.tick) == ("service", "secret", game.room_started)
     dismiss(game)
     touch(game, "B")
     assert "annex" in game.progress.cleared
@@ -104,6 +107,26 @@ def test_branch_unlock_returns_to_main_path_and_persists(tmp_path) -> None:
     assert game.world.elapsed_ticks == 0
     assert "service" not in game.progress.cleared
     assert CampaignGame(save).is_unlocked("annex")
+
+
+def test_pressure_course_unlocks_and_saves_without_changing_story_resume(tmp_path) -> None:
+    save = SaveFile(tmp_path / "pressure.json")
+    save.write(Progress(current="service", cleared={"dock", "intake", "plenum"}))
+    game = CampaignGame(save)
+    assert not any(game.is_unlocked(room.id) for room in ADVANCED_ROOMS)
+    start(game)
+    touch(game, "B")
+    assert [room.id for room in ADVANCED_ROOMS if game.is_unlocked(room.id)] == ["hyper-lock"]
+    for _ in replay(game, pressure_course(game)):
+        pass
+
+    assert game.attempt_moves == TECHNIQUES
+    assert game.run_deaths == 0
+    reloaded = CampaignGame(save)
+    assert reloaded.resume_id == "vent"
+    assert {room.id for room in ADVANCED_ROOMS} <= reloaded.progress.best.keys()
+    assert not reloaded.progress.secrets and not reloaded.progress.hidden_ending
+    assert not reloaded.is_unlocked("overpressure")
 
 
 def test_ending_and_bonus_require_independent_discoveries(tmp_path) -> None:
@@ -171,7 +194,7 @@ def test_complete_playable_campaign_from_title(extras: bool) -> None:
 
 
 def test_every_authored_optional_route_is_reachable() -> None:
-    assert set(FRAGMENT_ROUTES) == {room.id for room in ROOMS}
+    assert set(FRAGMENT_ROUTES) == {room.id for room in ROOMS if not room.advanced}
     for routes, result in ((FRAGMENT_ROUTES, "fragment"), (LOG_ROUTES, "log"), (SECRET_ROUTES, "secret")):
         for room_id, route in routes.items():
             world = load_room(room_id)

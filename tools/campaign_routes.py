@@ -29,13 +29,15 @@ ROUTES: dict[str, Route] = {
     "turbine": ((59, "right"), (10, "right dash"), (2, "right"), (10, "right dash"), (120, "right")),
     # Ride the duct to the security bridge, then cross to the vault's exit.
     "vault": ((52, "right"), (42, ""), (35, "right"), (37, "right jump"), (80, "right")),
-    "breakwater": ((56, "right"), (10, "right dash"), (20, "right"), (31, "right jump"), (80, "right")),
+    # Cross the pressure jet and relay seal, then dash from the intermediate lip.
+    "breakwater": ((56, "right"), (10, "right dash"), (11, "right"),
+                   (15, "right jump"), (10, "right jump dash"), (80, "right")),
     # The outlet feeds in from the right. Climb both buttresses.
     "spire": ((14, "left"), (36, "left jump"), (9, "left"), (34, "left jump"),
               (40, "left up grab"), (17, "left"), (34, "left jump"), (44, "left up grab"), (80, "left")),
-    # Cross the upper span and break the seal in front of the final console.
+    # Chain the air relay into a second dash to breach the final seal.
     "beacon": ((39, "right"), (38, ""), (35, "right"), (16, "right jump"),
-               (10, "right jump dash"), (24, "right"), (10, "right dash"), (70, "right")),
+               (10, "right jump dash"), (2, "right"), (10, "right dash"), (80, "right")),
     "annex": ((38, "right"), (10, "right dash"), (5, "right"), (34, "right jump"),
               (10, "right dash"), (70, "right")),
     "observatory": ((45, "right"), (46, ""), (42, "right"), (35, "right jump"), (80, "right")),
@@ -84,9 +86,9 @@ LOG_ROUTES: dict[str, Route] = {
     "grid": ROUTES["grid"][:-1] + ((43, "right"), (1, "right interact")),
     "turbine": ROUTES["turbine"][:-1] + ((23, "right"), (1, "right interact")),
     "vault": ((38, "right"), (1, "right interact")),
-    "breakwater": ROUTES["breakwater"][:-1] + ((13, "right"), (1, "right interact")),
+    "breakwater": ROUTES["breakwater"][:-1] + ((9, "right"), (1, "right interact")),
     "spire": ROUTES["spire"][:-1] + ((8, "left"), (1, "left interact")),
-    "beacon": ROUTES["beacon"][:6] + ((5, "right dash"), (1, "right dash interact")),
+    "beacon": ROUTES["beacon"][:-1] + ((5, "right"), (1, "right interact")),
     "annex": ROUTES["annex"][:2] + ((1, "right interact"),),
     "observatory": ROUTES["observatory"][:4] + ((25, "right"), (1, "right interact")),
     "overpressure": ROUTES["overpressure"][:4] + ((6, "right"), (1, "right interact")),

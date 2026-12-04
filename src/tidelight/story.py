@@ -19,6 +19,11 @@ class RoomSpec:
     terminal: Dialogue = ()
     branch: str = ""
     secret: bool = False
+    advanced: bool = False
+
+    @property
+    def optional(self) -> bool:
+        return self.secret or self.advanced
 
 
 ROOMS = (
@@ -85,7 +90,7 @@ ROOMS = (
     ),
     RoomSpec(
         "breakwater", "Breakwater", "CH. 3 / A LIGHT FOR THE LOST", 3,
-        "Ride the jet to the first lit step.",
+        "Jet to the relay. Dash through the low seal.",
         terminal=(("OUTER MICROPHONE", "One hull settled beyond the ridge when the tide turned. The knock came through the rock."),),
     ),
     RoomSpec(
@@ -95,7 +100,7 @@ ROOMS = (
     ),
     RoomSpec(
         "beacon", "Last Beacon", "CH. 3 / A LIGHT FOR THE LOST", 3,
-        "Cross the span. Dash through the seal.",
+        "Ride the current. Dash through amber, then the seal.",
         (
             ("ARCHIVE", "Beacon ready. Stored voices: all watches, all names."),
             ("KEEL-7", "Read the names. I'll keep the return line open."),
@@ -129,6 +134,49 @@ ROOMS = (
         terminal=(("TECH'S NOTE", "Island lamp: working. Lever: stuck. Best time: ask on the surface."),),
         secret=True,
     ),
+    RoomSpec(
+        "hyper-lock", "Rake Lock", "PRESSURE COURSE / HYPER DASH", 1,
+        "Dash down-forward on the deck, then jump.",
+        (
+            ("RIG INSTRUCTOR", "Hyper dash. On the flat deck, aim down and forward and dash. Jump as the dash meets the deck."),
+            ("RIG INSTRUCTOR", "Try it at the first stripe. Repeat at the deck lamp and carry the warm wake under the rail."),
+        ),
+        advanced=True,
+    ),
+    RoomSpec(
+        "wave-tank", "Skim Basin", "PRESSURE COURSE / WAVE DASH", 2,
+        "Dash into a landing, jump, then dash again.",
+        (
+            ("RIG INSTRUCTOR", "Wave dash. Leave the deck, then dash down and forward onto the next plate. Jump just before you touch it, or as you land."),
+            ("KEEL-7", "I'll skim the broad tray, then the lower one. The second wave charge can punch through the seal."),
+        ),
+        advanced=True,
+    ),
+    RoomSpec(
+        "bounce-shaft", "Lift Shaft", "PRESSURE COURSE / WALL BOUNCE", 2,
+        "Dash straight up beside a wall, then jump.",
+        (
+            ("RIG INSTRUCTOR", "Wall bounce. Brush the bulkhead and dash straight up. While you're rising, jump and hold to climb higher."),
+            ("KEEL-7", "Left wall to the middle deck. Then the right wall to the high landing."),
+        ),
+        advanced=True,
+    ),
+    RoomSpec(
+        "surge-lock", "Surge Lock", "PRESSURE COURSE / LIVE TEST", 3,
+        "Stamp all three moves before the beacon.",
+        (
+            ("RIG INSTRUCTOR", "The beacon arms once all three movement traces register in one run. A restart clears the traces."),
+            ("KEEL-7", "Hyper right. Skim back left onto the lit tray. At the last wall, let the up dash rise before bouncing out."),
+        ),
+        advanced=True,
+    ),
+)
+
+CHART_ROWS = (
+    *(tuple(room for room in ROOMS if not room.optional and room.chapter == chapter)
+      for chapter in range(1, len(CHAPTERS) + 1)),
+    tuple(room for room in ROOMS if room.secret),
+    tuple(room for room in ROOMS if room.advanced),
 )
 
 ENDING: Dialogue = (

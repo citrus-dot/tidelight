@@ -15,14 +15,17 @@ import pygame
 
 from tidelight import app
 from tidelight.audio import CueTracker, EFFECTS, RATE, SCORE_GAIN, effect_samples, score_samples
-from tidelight.campaign import MAIN_ROOMS, CampaignGame
+from tidelight.campaign import ADVANCED_ROOMS, COURSE_ENTRY, MAIN_ROOMS, TECHNIQUES, CampaignGame
+from tidelight.story import CHART_ROWS
 from tidelight.view import View
+from tidelight.world import TICK_HZ
 from tools.campaign_routes import ECHO_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES, Route
 from tools.demo import held_frames
 
 
 Keys = frozenset[str]
 VIDEO_FPS = 30
+_DRILL_MOVES = (frozenset({"hyper_dash"}), frozenset({"wave_dash"}), frozenset({"wall_bounce"}), TECHNIQUES)
 
 
 def tap(action: str) -> Iterator[Keys]:
@@ -114,7 +117,47 @@ def walkthrough(game: CampaignGame, *, extras: bool = True, tour: bool = False) 
         yield from tap("start")
         yield from read_pages(game)
         yield from follow(game, ROUTES["overpressure"])
-        assert game.mode == "room_clear" and len(game.progress.cleared) == len(game.rooms)
+        assert game.mode == "room_clear"
+        assert game.progress.cleared == {room.id for room in game.rooms if not room.advanced}
+
+
+def pressure_course(game: CampaignGame) -> Iterator[Keys]:
+    from tools.advanced_routes import ADVANCED_ROUTES
+
+    assert game.is_unlocked(ADVANCED_ROOMS[0].id)
+    yield from tap("select")
+    assert game.mode == "select"
+    for _ in CHART_ROWS:
+        if game.rooms[game.selection].advanced:
+            break
+        yield from tap("down")
+    assert game.rooms[game.selection].advanced
+    for _ in ADVANCED_ROOMS:
+        if game.rooms[game.selection] == ADVANCED_ROOMS[0]:
+            break
+        yield from tap("left")
+    assert game.rooms[game.selection] == ADVANCED_ROOMS[0]
+
+    for room, required in zip(ADVANCED_ROOMS, _DRILL_MOVES, strict=True):
+        yield from tap("start")
+        assert game.room == room
+        yield from read_pages(game)
+        events = yield from follow(game, ADVANCED_ROUTES[room.id])
+        assert required <= events, (room.id, required - events)
+        assert game.mode == "room_clear" and room.id in game.progress.cleared
+
+
+def pressure_preview(game: CampaignGame) -> Iterator[Keys]:
+    for room in MAIN_ROOMS:
+        game.progress.cleared.add(room.id)
+        if room.id == COURSE_ENTRY:
+            break
+    game.progress.current = COURSE_ENTRY
+    yield from tap("start")
+    yield from follow(game, SECRET_ROUTES[COURSE_ENTRY])
+    yield from read_pages(game)
+    yield from follow(game, ECHO_ROUTES.get(game.room.id, ROUTES[game.room.id]))
+    yield from pressure_course(game)
 
 
 def demonstrate_respawn(game: CampaignGame) -> Iterator[Keys]:
@@ -131,12 +174,16 @@ def demonstrate_respawn(game: CampaignGame) -> Iterator[Keys]:
     assert game.mode == "play" and game.run_deaths == losses + 1
 
 
-def perform(game: CampaignGame, *, extras: bool = True, tour: bool = False) -> Iterator[None]:
+def replay(game: CampaignGame, actions: Iterator[Keys]) -> Iterator[None]:
     previous: Keys = frozenset()
-    for held in walkthrough(game, extras=extras, tour=tour):
+    for held in actions:
         game.step(held, held - previous)
         previous = held
         yield
+
+
+def perform(game: CampaignGame, *, extras: bool = True, tour: bool = False) -> Iterator[None]:
+    return replay(game, walkthrough(game, extras=extras, tour=tour))
 
 
 def report(game: CampaignGame) -> str:
@@ -153,6 +200,9 @@ def check() -> None:
         for _ in perform(game, extras=extras):
             pass
         print(report(game))
+    for _ in replay(game, pressure_course(game)):
+        pass
+    print(f"Pressure course completed: {report(game)}")
 
 
 def verify_window() -> None:
@@ -160,6 +210,8 @@ def verify_window() -> None:
 
     def route(game: CampaignGame) -> Iterator[frozenset[int]]:
         for held in walkthrough(game):
+            yield frozenset(key_codes[action] for action in held)
+        for held in pressure_course(game):
             yield frozenset(key_codes[action] for action in held)
 
     with TemporaryDirectory(prefix="tidelight-check-") as directory:
@@ -169,6 +221,7 @@ def verify_window() -> None:
         resumed = CampaignGame(game.save)
         assert resumed.progress.cleared == game.progress.cleared
         assert resumed.progress.hidden_ending and resumed.is_unlocked("overpressure")
+        assert all(room.id in resumed.progress.best for room in ADVANCED_ROOMS)
 
 
 def exercise_window(
@@ -287,15 +340,15 @@ def verify_controls_window() -> None:
 
 
 def soundtrack(
-    path: Path, total_frames: int, chapters: list[tuple[int, int]], cues: list[tuple[int, str]]
+    path: Path, total_frames: int, chapters: list[tuple[int, int]], cues: list[tuple[int, str]],
+    *, fps: int = VIDEO_FPS,
 ) -> None:
-    samples_per_frame = RATE // VIDEO_FPS
     tracks = {chapter: score_samples(chapter) for chapter in {chapter for _, chapter in chapters}}
     mix = array("h")
     boundaries = chapters[1:] + [(total_frames, 0)]
     for (begin, chapter), (end, _) in zip(chapters, boundaries):
         samples = tracks[chapter]
-        length = (end - begin) * samples_per_frame
+        length = round(end * RATE / fps) - round(begin * RATE / fps)
         for index in range(length):
             fade = min(1.0, index / 3000, (length - index) / 3000)
             mix.append(round(samples[index % len(samples)] * SCORE_GAIN * fade))
@@ -303,7 +356,7 @@ def soundtrack(
     effects = {event: effect_samples(EFFECTS[event]) for _, event in cues if event in EFFECTS}
     for frame, event in cues:
         if event in effects:
-            start = frame * samples_per_frame
+            start = round(frame * RATE / fps)
             for offset, value in enumerate(effects[event][:len(mix) - start]):
                 index = start + offset
                 mix[index] = max(-32768, min(32767, mix[index] + round(value * EFFECTS[event].volume)))
@@ -314,7 +367,7 @@ def soundtrack(
         stream.writeframes(mix.tobytes())
 
 
-def record(output: Path, *, tour: bool = False) -> None:
+def record(output: Path, *, tour: bool = False, advanced: bool = False) -> None:
     encoder = shutil.which("ffmpeg")
     if encoder is None:
         raise RuntimeError("FFmpeg with libx264 is required to record a preview")
@@ -324,47 +377,52 @@ def record(output: Path, *, tour: bool = False) -> None:
     game = CampaignGame()
     view = View()
     cue_tracker = CueTracker()
+    fps = TICK_HZ if advanced else VIDEO_FPS
+    frame_step = TICK_HZ // fps
+    scale_duration = fps // VIDEO_FPS
     with TemporaryDirectory(prefix=".tidelight-preview-", dir=output.parent) as directory:
         staged = Path(directory) / "campaign.mp4"
         command = [
             encoder, "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
-            "-video_size", "320x180", "-framerate", str(VIDEO_FPS), "-i", "pipe:0", "-an", "-vf",
+            "-video_size", "320x180", "-framerate", str(fps), "-i", "pipe:0", "-an", "-vf",
             "scale=1280:720:flags=neighbor", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(staged),
         ]
         with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
             assert process.stdin is not None
             try:
-                for _ in range(105):
+                frame_index = 105 * scale_duration
+                for _ in range(frame_index):
                     process.stdin.write(pygame.image.tobytes(view.draw(game), "RGB"))
-                    game.ticks += 2
+                    game.ticks += frame_step
 
                 last_panel = None
-                frame_index = 105
                 chapters = [(0, game.room.chapter)]
                 cues = []
-                for tick, _ in enumerate(perform(game, extras=not tour, tour=tour), start=1):
+                frames_played = (replay(game, pressure_preview(game)) if advanced else
+                                 perform(game, extras=not tour, tour=tour))
+                for tick, _ in enumerate(frames_played, start=1):
                     if chapters[-1][1] != game.room.chapter:
                         chapters.append((frame_index, game.room.chapter))
                     cues.extend((frame_index, event) for event in cue_tracker.events(game))
                     settings_state = (game.settings_capture, game.key_label("jump")) if game.mode == "settings" else ()
                     panel = game.mode, game.room.id, game.story_index, settings_state
-                    frames = int(tick % 2 == 0)
+                    frames = int(tick % frame_step == 0)
                     if panel != last_panel:
                         frames += {"log": 72, "room_clear": 39, "win": 90, "settings": 105,
-                                   "select": 90 if tour else 20}.get(
+                                   "select": 90 if tour or advanced else 20}.get(
                             game.mode, 0
-                        )
+                        ) * scale_duration
                     last_panel = panel
                     if frames:
                         process.stdin.write(pygame.image.tobytes(view.draw(game), "RGB"))
                         # Extend reading time without changing the room or input replay.
                         for _ in range(frames - 1):
-                            game.ticks += 2
-                            game.transition_ticks = max(0, game.transition_ticks - 2)
+                            game.ticks += frame_step
+                            game.transition_ticks = max(0, game.transition_ticks - frame_step)
                             process.stdin.write(pygame.image.tobytes(view.draw(game), "RGB"))
                         frame_index += frames
-                final_frames = 90 if tour else 30
+                final_frames = (90 if tour else 30) * scale_duration
                 last = pygame.image.tobytes(view.draw(game), "RGB")
                 for _ in range(final_frames):
                     process.stdin.write(last)
@@ -378,7 +436,7 @@ def record(output: Path, *, tour: bool = False) -> None:
 
         score = Path(directory) / "campaign.wav"
         final = Path(directory) / "preview.mp4"
-        soundtrack(score, frame_index, chapters, cues)
+        soundtrack(score, frame_index, chapters, cues, fps=fps)
         subprocess.run([
             encoder, "-hide_banner", "-loglevel", "error", "-i", str(staged), "-i", str(score),
             "-c:v", "copy", "-af", "volume=3dB", "-c:a", "aac", "-b:a", "96k",
@@ -392,12 +450,14 @@ def record(output: Path, *, tour: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check", help="check normal and hidden campaign routes")
-    commands.add_parser("window", help="run the hidden route in a native window with a temporary save")
+    commands.add_parser("check", help="check the normal, hidden and pressure course routes")
+    commands.add_parser("window", help="run the hidden and pressure course routes in a native window")
     commands.add_parser("controls-window", help="verify remapping and respawn through two native launches")
     preview = commands.add_parser("record", help="capture a campaign preview from the game renderer")
     preview.add_argument("output", type=Path)
-    preview.add_argument("--tour", action="store_true", help="show the main route and stop before the finale")
+    subject = preview.add_mutually_exclusive_group()
+    subject.add_argument("--tour", action="store_true", help="show the main route and stop before the finale")
+    subject.add_argument("--advanced", action="store_true", help="show a hidden relay and all four drills")
     args = parser.parse_args()
     if args.command == "check":
         check()
@@ -406,7 +466,7 @@ def main() -> None:
     elif args.command == "controls-window":
         verify_controls_window()
     else:
-        record(args.output, tour=args.tour)
+        record(args.output, tour=args.tour, advanced=args.advanced)
 
 
 if __name__ == "__main__":

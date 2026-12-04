@@ -2,7 +2,7 @@
 
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from math import ceil, floor, sqrt
+from math import ceil, floor, hypot, sqrt
 from typing import ClassVar
 
 
@@ -33,6 +33,14 @@ DASH_FREEZE_TICKS = 2
 DASH_COOLDOWN_TICKS = 12
 DASH_EXIT_SPEED_X = 105.0
 DASH_EXIT_SPEED_Y = 95.0
+ADVANCED_WINDOW_TICKS = 6
+ADVANCED_LOCK_TICKS = 8
+WALL_BOUNCE_REACH = 3.0
+ADVANCED_SPEEDS = {
+    "hyper_dash": (245.0, 157.0),
+    "wave_dash": (235.0, 193.0),
+    "wall_bounce": (162.0, 292.0),
+}
 
 WALL_REACH = 1.0
 WALL_SLIDE_SPEED = 49.0
@@ -86,6 +94,22 @@ class DeathPose:
     facing: int
 
 
+@dataclass(frozen=True, slots=True)
+class FeedbackCue:
+    kind: str
+    x: float
+    y: float
+    dx: float = 0.0
+    dy: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Takeoff:
+    kind: str
+    direction: int
+    last_tick: int
+
+
 class World:
     def __init__(self, tiles: tuple[str, ...]) -> None:
         if len(tiles) != ROOM_ROWS or any(len(row) != ROOM_COLUMNS for row in tiles):
@@ -99,6 +123,8 @@ class World:
         self.assist = False
         # Campaign rooms opt in. The classroom demo keeps its original movement rules.
         self.responsive_input = False
+        self.advanced_moves = False
+        self.required_techniques: frozenset[str] = frozenset()
         self.broken: set[Cell] = set()
         starts: list[tuple[int, int]] = []
         beacons: list[tuple[int, int]] = []
@@ -189,6 +215,7 @@ class World:
         self.death_pose: DeathPose | None = None
         self.fragments: set[Cell] = set()
         self.events: list[str] = []
+        self.feedback: list[FeedbackCue] = []
         self._respawn()
 
     def _respawn(self) -> None:
@@ -196,6 +223,8 @@ class World:
         self._relay_ready_at: dict[Cell, int] = {}
         self._relays_touching: set[Cell] = set()
         self._relay_refreshed_dash = False
+        self.used_techniques: set[str] = set()
+        self._touching_beacon = False
         self.player = Player(*self._spawn)
         self.coyote_ticks = 0
         self.jump_buffer_ticks = 0
@@ -210,9 +239,13 @@ class World:
         self.trail: list[tuple[float, float]] = []
         self.flash_ticks = 0
         self.jump_flash_ticks = 0
-        self._wall_lock_ticks = 0
+        self._direction_lock_ticks = 0
+        self._direction_lock_speed = WALL_JUMP_SPEED_X
         self._dash_direction = (0.0, 0.0)
         self._dash_buffer_aim = (0, 0)
+        self._dash_technique: str | None = None
+        self._advanced_jump_queued = False
+        self._takeoff: _Takeoff | None = None
         self._can_cut_jump = False
         self._update_contacts(self.player.facing)
         if self.player.grounded:
@@ -221,6 +254,7 @@ class World:
     def step(self, held: Collection[str] = (), pressed: Collection[str] = ()) -> None:
         """Advance one 60 Hz tick. `pressed` contains new action edges only."""
         self.events.clear()
+        self.feedback.clear()
         if self.won:
             return
 
@@ -255,7 +289,16 @@ class World:
         player = self.player
         grounded_before_motion = player.grounded
         if self.dash_ticks:
-            self._travel_dash()
+            if self._dash_technique and self.jump_buffer_ticks:
+                self._advanced_jump_queued = True
+            if self._dash_technique == "wall_bounce":
+                wall = self._wall_at(player.facing, WALL_BOUNCE_REACH)
+                if wall:
+                    self._open_takeoff("wall_bounce", -wall)
+            if self._launch_takeoff():
+                self._apply_velocity()
+            else:
+                self._travel_dash()
         else:
             if self.trail:
                 self.trail.pop(0)
@@ -276,7 +319,10 @@ class World:
                 self._finish_interaction(interaction, age=False)
                 return
 
-            self._move_normally(held, horizontal, vertical)
+            if self._launch_takeoff():
+                self._apply_velocity()
+            else:
+                self._move_normally(held, horizontal, vertical)
 
         self._update_contacts(horizontal or player.facing)
         if player.grounded and not grounded_before_motion:
@@ -296,7 +342,7 @@ class World:
             self.events.append("recharge")
         player._dash_charge = True
         self.coyote_ticks = COYOTE_TICKS
-        self._wall_lock_ticks = 0
+        self._direction_lock_ticks = 0
         self._can_cut_jump = False
 
     def _begin_dash(self, horizontal: int, vertical: int) -> None:
@@ -307,6 +353,15 @@ class World:
         dx, dy = horizontal / length, vertical / length
         if horizontal:
             player.facing = horizontal
+
+        self._takeoff = None
+        self._dash_technique = None
+        self._advanced_jump_queued = False
+        if self.advanced_moves:
+            if horizontal and vertical > 0:
+                self._dash_technique = "hyper_dash" if player.grounded else "wave_dash"
+            elif not horizontal and vertical < 0:
+                self._dash_technique = "wall_bounce"
 
         self._dash_direction = dx, dy
         player.vx, player.vy = dx * DASH_SPEED, dy * DASH_SPEED
@@ -320,7 +375,7 @@ class World:
         self.shake_dir = dx, dy
         self.trail.clear()
         self._can_cut_jump = False
-        self._wall_lock_ticks = 0
+        self._direction_lock_ticks = 0
         self.coyote_ticks = 0
         self.events.append("dash")
 
@@ -343,6 +398,62 @@ class World:
                 player._dash_charge = True
             player.state = "air"
 
+            if self._dash_technique in ("hyper_dash", "wave_dash") and blocked_y and not jet:
+                self._open_takeoff(self._dash_technique, 1 if dx > 0 else -1)
+            elif self._takeoff is None:
+                self._advanced_jump_queued = False
+            self._dash_technique = None
+
+    def _open_takeoff(self, kind: str, direction: int) -> None:
+        self._takeoff = _Takeoff(kind, direction, self.elapsed_ticks + ADVANCED_WINDOW_TICKS)
+
+    def _launch_takeoff(self) -> bool:
+        takeoff = self._takeoff
+        if not self.advanced_moves or takeoff is None:
+            return False
+        if self.elapsed_ticks > takeoff.last_tick:
+            self._takeoff = None
+            self._advanced_jump_queued = False
+            return False
+        if not (self.jump_buffer_ticks or self._advanced_jump_queued):
+            return False
+
+        player = self.player
+        if takeoff.kind == "wall_bounce":
+            wall = self._wall_at(-takeoff.direction, WALL_BOUNCE_REACH)
+            if player.grounded or wall != -takeoff.direction:
+                return False
+        elif not player.grounded:
+            return False
+
+        if self.dash_ticks:
+            self.dash_ticks = 0
+            player._dash_cooldown = 0 if self._relay_refreshed_dash else DASH_COOLDOWN_TICKS
+            if self.assist:
+                player._dash_charge = True
+        if takeoff.kind == "wave_dash":
+            player._dash_charge = True
+            player._dash_cooldown = 0
+
+        speed_x, speed_y = ADVANCED_SPEEDS[takeoff.kind]
+        player.facing = takeoff.direction
+        player.vx = takeoff.direction * speed_x
+        player.state = "air"
+        self._direction_lock_ticks = ADVANCED_LOCK_TICKS
+        self._direction_lock_speed = speed_x
+        self._start_jump(speed_y)
+        self._takeoff = None
+        self._dash_technique = None
+        self._advanced_jump_queued = False
+        self.used_techniques.add(takeoff.kind)
+        self.events.append(takeoff.kind)
+        length = hypot(player.vx, player.vy)
+        self.feedback.append(FeedbackCue(
+            takeoff.kind, player.x + player.w / 2, player.y + player.h / 2,
+            player.vx / length, player.vy / length,
+        ))
+        return True
+
     def _move_normally(self, held: Collection[str], horizontal: int, vertical: int) -> None:
         player = self.player
         was_grounded = player.grounded
@@ -352,10 +463,11 @@ class World:
                 self._start_jump(JUMP_SPEED)
                 self.events.append("jump")
                 did_jump = True
-            elif player.wall and not self._wall_lock_ticks:
+            elif player.wall and not self._direction_lock_ticks:
                 player.facing = -player.wall
                 player.vx = player.facing * WALL_JUMP_SPEED_X
-                self._wall_lock_ticks = WALL_JUMP_LOCK_TICKS
+                self._direction_lock_ticks = WALL_JUMP_LOCK_TICKS
+                self._direction_lock_speed = WALL_JUMP_SPEED_X
                 self._start_jump(WALL_JUMP_SPEED_Y)
                 self.events.append("wall_jump")
                 did_jump = True
@@ -368,10 +480,10 @@ class World:
             self._climb(vertical)
             return
 
-        if self._wall_lock_ticks:
+        if self._direction_lock_ticks:
             if not did_jump:
-                self._wall_lock_ticks -= 1
-            target = player.facing * WALL_JUMP_SPEED_X
+                self._direction_lock_ticks -= 1
+            target = player.facing * self._direction_lock_speed
             player.vx = _approach(player.vx, target, AIR_ACCELERATION * DT)
         else:
             if horizontal:
@@ -402,7 +514,7 @@ class World:
             player.state = "slide"
         if player.vy >= 0:
             self._can_cut_jump = False
-        corner_direction = horizontal if self.responsive_input and self._can_cut_jump and not self._wall_lock_ticks else 0
+        corner_direction = horizontal if self.responsive_input and self._can_cut_jump and not self._direction_lock_ticks else 0
         self._apply_velocity(corner_direction=corner_direction)
 
     def _start_jump(self, speed: float) -> None:
@@ -414,7 +526,7 @@ class World:
 
     def _can_climb(self, held: Collection[str]) -> bool:
         player = self.player
-        return bool("grab" in held and player.wall and player.energy and not self._wall_lock_ticks)
+        return bool("grab" in held and player.wall and player.energy and not self._direction_lock_ticks)
 
     def _climb(self, vertical: int) -> None:
         player = self.player
@@ -523,6 +635,12 @@ class World:
             if self.tiles[row][column] == "%" and cell not in self.broken:
                 self.broken.add(cell)
                 self.events.append("break")
+                self._tile_feedback("break", cell, self._dash_direction)
+
+    def _tile_feedback(self, kind: str, cell: Cell, direction: tuple[float, float] = (0.0, 0.0)) -> None:
+        column, row = cell
+        self.feedback.append(FeedbackCue(kind, (column + 0.5) * TILE_SIZE,
+                                         (row + 0.5) * TILE_SIZE, *direction))
 
     def _solid_tiles(
         self, left: float, top: float, right: float, bottom: float, *, hard_only: bool = False
@@ -544,25 +662,24 @@ class World:
 
     def _update_contacts(self, preferred_wall: int) -> None:
         player = self.player
+        bottom = player.y + player.h
+        floor_tiles = self._solid_tiles(player.x, bottom, player.x + player.w, bottom + GROUND_PROBE)
+        player.grounded = next(floor_tiles, None) is not None
+        player.wall = self._wall_at(preferred_wall, WALL_REACH)
+
+    def _wall_at(self, preferred_wall: int, reach: float) -> int:
+        player = self.player
         left, right = player.x, player.x + player.w
         top, bottom = player.y, player.y + player.h
-        floor_tiles = self._solid_tiles(left, bottom, right, bottom + GROUND_PROBE)
-        player.grounded = next(floor_tiles, None) is not None
-
-        left_wall = left <= WALL_REACH or next(
-            self._solid_tiles(left - WALL_REACH, top + 1, left, bottom - 1), None
+        left_wall = left <= reach or next(
+            self._solid_tiles(left - reach, top + 1, left, bottom - 1), None
         ) is not None
-        right_wall = right >= self._pixel_width - WALL_REACH or next(
-            self._solid_tiles(right, top + 1, right + WALL_REACH, bottom - 1), None
+        right_wall = right >= self._pixel_width - reach or next(
+            self._solid_tiles(right, top + 1, right + reach, bottom - 1), None
         ) is not None
         if right_wall and left_wall:
-            player.wall = preferred_wall
-        elif right_wall:
-            player.wall = 1
-        elif left_wall:
-            player.wall = -1
-        else:
-            player.wall = 0
+            return preferred_wall
+        return int(right_wall) - int(left_wall)
 
     def _check_room_triggers(self, interaction: Interaction | None) -> None:
         player = self.player
@@ -583,12 +700,18 @@ class World:
             if cell not in self.fragments:
                 self.fragments.add(cell)
                 self.events.append("fragment")
+                self._tile_feedback("fragment", cell)
 
-        if self._overlaps(*self._beacon, TILE_SIZE, TILE_SIZE):
+        touching_beacon = self._overlaps(*self._beacon, TILE_SIZE, TILE_SIZE)
+        if touching_beacon and self.required_techniques <= self.used_techniques:
             self.won = True
             self.events.append("win")
+            self._tile_feedback("win", (self._beacon[0] // TILE_SIZE, self._beacon[1] // TILE_SIZE))
         else:
+            if touching_beacon and not self._touching_beacon:
+                self.events.append("beacon_locked")
             self._finish_interaction(interaction)
+        self._touching_beacon = touching_beacon
 
     def _check_relays(self) -> None:
         touching = set(self._touched_cells(self._relays))
@@ -600,6 +723,7 @@ class World:
                 self.player.energy = MAX_ENERGY
                 self._relay_refreshed_dash = bool(self.dash_ticks)
                 self.events.append("recharge")
+                self._tile_feedback("recharge", cell)
         self._relays_touching = touching
 
     def _interaction_target(self) -> Interaction | None:
@@ -618,7 +742,9 @@ class World:
             action, cell = target
             self.interact_buffer_ticks = 0
             self.events.append(action)
-            if action == "echo":
+            if action == "secret":
+                self._tile_feedback(action, cell)
+            elif action == "echo":
                 self.echo_ticks = ECHO_TICKS
                 self.echo_at = cell
         elif age:

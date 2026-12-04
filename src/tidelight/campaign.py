@@ -1,5 +1,6 @@
 """Room progression, story flow, and local campaign progress."""
 
+from collections import deque
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING
 
 if sys.platform == "win32":
     import msvcrt
@@ -16,17 +18,29 @@ else:
     import fcntl
 
 from .bindings import ACTION_LABELS, CANCEL_KEY, binding_error, decode_bindings, key_name, keys_for
-from .story import CHAPTERS, ENDING, HIDDEN_ENDING, ROOMS, Dialogue, RoomSpec
+from .story import CHAPTERS, CHART_ROWS, ENDING, HIDDEN_ENDING, ROOMS, Dialogue, RoomSpec
 from .world import DeathPose, World
 
+if TYPE_CHECKING:
+    from .world import FeedbackCue
 
-MAIN_ROOMS = tuple(room for room in ROOMS if not room.secret)
+
+MAIN_ROOMS = tuple(room for room in ROOMS if not room.optional)
+ADVANCED_ROOMS = tuple(room for room in ROOMS if room.advanced)
+_TECHNIQUE_NAMES = {"hyper_dash": "hyper", "wave_dash": "wave", "wall_bounce": "wall bounce"}
+TECHNIQUES = frozenset(_TECHNIQUE_NAMES)
+COURSE_ENTRY = "service"
+COURSE_FINAL = "surge-lock"
+_COURSE_NEXT = {room.id: next_room for room, next_room in zip(ADVANCED_ROOMS, ADVANCED_ROOMS[1:])}
+_COURSE_PATH = (COURSE_ENTRY, *(room.id for room in ADVANCED_ROOMS))
+_COURSE_REQUIREMENTS = dict(zip(_COURSE_PATH[1:], _COURSE_PATH))
 ROOM_BY_ID = {room.id: room for room in ROOMS}
 ROOM_INDEX = {room.id: index for index, room in enumerate(ROOMS)}
+_CHART_POSITIONS = {room.id: (row, column) for row, rooms in enumerate(CHART_ROWS)
+                    for column, room in enumerate(rooms)}
 HIDDEN_RELAYS = frozenset(room.branch for room in ROOMS if room.branch)
 TRIAL_FRAGMENTS = 8
 SAVE_VERSION = 1
-CHART_COLUMNS = 4
 TRANSITION_DURATIONS = {"room": 14, "resume": 8, "menu": 9}
 RESUME_ACTIONS = frozenset(("jump", "dash", "left", "right", "up", "down"))
 _SETTINGS_TOGGLES = {"assist": "Assist", "reduced_motion": "Reduced motion", "muted": "Sound"}
@@ -34,16 +48,21 @@ _SETTINGS_MENU = tuple((_SETTINGS_TOGGLES | ACTION_LABELS | {"defaults": "Restor
 
 
 def chart_step(selection: int, horizontal: int = 0, vertical: int = 0) -> int:
-    """Move on the chapter chart, including its shorter optional-room row."""
-    row, column = divmod(selection, CHART_COLUMNS)
+    """Navigate from a room index across rows of different widths."""
+    row, column = _CHART_POSITIONS[ROOMS[selection].id]
     if vertical:
-        rows = (len(ROOMS) + CHART_COLUMNS - 1) // CHART_COLUMNS
-        next_row = (row + vertical) % rows
-        return min(next_row * CHART_COLUMNS + column, len(ROOMS) - 1)
+        rooms = CHART_ROWS[(row + vertical) % len(CHART_ROWS)]
+        return ROOM_INDEX[rooms[min(column, len(rooms) - 1)].id]
 
-    first = row * CHART_COLUMNS
-    slots = min(CHART_COLUMNS, len(ROOMS) - first)
-    return first + (column + horizontal) % slots
+    rooms = CHART_ROWS[row]
+    return ROOM_INDEX[rooms[(column + horizontal) % len(rooms)].id]
+
+
+@dataclass(frozen=True, slots=True)
+class VisualCue:
+    tick: int
+    room_id: str
+    cue: "FeedbackCue"
 
 
 @dataclass(slots=True)
@@ -69,7 +88,7 @@ class Progress:
         current = data.get("current", result.current)
         if not isinstance(current, str):
             raise ValueError("Invalid room in save")
-        if current in ROOM_BY_ID and not ROOM_BY_ID[current].secret:
+        if current in ROOM_BY_ID and not ROOM_BY_ID[current].optional:
             result.current = current
 
         for name in ("cleared", "fragments", "logs", "secrets", "briefings"):
@@ -247,6 +266,9 @@ def load_room(room: RoomSpec | str) -> World:
     filename = f"campaign-{ROOM_BY_ID[room_id].id}.txt"
     world = World.from_text(files("tidelight").joinpath("data", filename).read_text(encoding="utf-8"))
     world.responsive_input = True
+    world.advanced_moves = True
+    if room_id == COURSE_FINAL:
+        world.required_techniques = TECHNIQUES
     return world
 
 
@@ -266,6 +288,8 @@ class CampaignGame:
         self.mode = "title"
         self.debug = False
         self.ticks = 0
+        self.room_started = 0
+        self.visual_cues: deque[VisualCue] = deque(maxlen=128)
         self.selection = ROOM_INDEX[self.resume_id]
         self.run_ticks = 0
         self.run_deaths = 0
@@ -355,9 +379,19 @@ class CampaignGame:
             return len(self.progress.fragments) >= TRIAL_FRAGMENTS and all(
                 stage.id in self.progress.cleared for stage in MAIN_ROOMS
             )
+        if room.advanced:
+            return _COURSE_REQUIREMENTS[room_id] in self.progress.cleared
         if room.secret:
             return room_id in self.progress.secrets
         return all(stage.id in self.progress.cleared for stage in MAIN_ROOMS[:ROOM_INDEX[room_id]])
+
+    @property
+    def next_advanced_room(self) -> RoomSpec | None:
+        return _COURSE_NEXT.get(self.room.id)
+
+    @property
+    def attempt_moves(self) -> set[str]:
+        return self.world.used_techniques
 
     def _persist(self) -> None:
         if self.save is not None:
@@ -411,11 +445,13 @@ class CampaignGame:
     def _select(self) -> None:
         self.selection = ROOM_INDEX[self.room.id if self.mode != "title" else self.resume_id]
         self._selection_return = self.mode if self.mode in {"pause", "win"} else "title"
+        self._message_ticks = 0
         self._transition("select")
 
     def _enter(self, room_id: str, *, briefing: bool = True) -> None:
         self.room = ROOM_BY_ID[room_id]
         self.world = load_room(self.room)
+        self.room_started = self.ticks
         self._resume_actions = frozenset()
         self.death_pose = None
         self.death_ticks = 0
@@ -428,7 +464,7 @@ class CampaignGame:
             )
         self._transition("play", "room")
         self._message_ticks = 0
-        if not self.room.secret and self.progress.current != room_id:
+        if not self.room.optional and self.progress.current != room_id:
             self.progress.current = room_id
             self._persist()
         if briefing and self.room.briefing and room_id not in self.progress.briefings:
@@ -466,6 +502,8 @@ class CampaignGame:
         self._show_story("Signal Archive", pages or (("ARCHIVE", "No terminal recordings recovered."),), after=self.mode)
 
     def _finish_room(self) -> None:
+        if self.room.id == COURSE_ENTRY and not self.is_unlocked(ADVANCED_ROOMS[0].id):
+            self._announce("Pressure course opened. Find it on the chart.")
         self.progress.cleared.add(self.room.id)
         ticks = self.world.elapsed_ticks
         previous = self.progress.best.get(self.room.id)
@@ -477,13 +515,19 @@ class CampaignGame:
             heading = "A Reply in the Dark" if hidden else "A Light for the Lost"
             self._show_story(heading, HIDDEN_ENDING if hidden else ENDING, after="win")
         else:
-            if not self.room.secret:
+            if not self.room.optional:
                 self.progress.current = MAIN_ROOMS[ROOM_INDEX[self.room.id] + 1].id
             self._transition("room_clear")
         self._persist()
 
     def _next_room(self) -> None:
-        if self.room.secret:
+        if self.room.advanced:
+            next_room = self.next_advanced_room
+            if next_room is None:
+                self._select()
+            else:
+                self._enter(next_room.id)
+        elif self.room.secret:
             if self._return_room:
                 parent, self._return_room = self._return_room, ""
                 self._enter(parent, briefing=False)
@@ -505,6 +549,7 @@ class CampaignGame:
         self.run_ticks += 1
         self.run_deaths += self.world.deaths - previous_deaths
         self.audio_events = tuple(self.world.events)
+        self.visual_cues.extend(VisualCue(self.ticks, self.room.id, cue) for cue in self.world.feedback)
 
         if self.world.deaths > previous_deaths:
             self.death_pose = self.world.death_pose
@@ -516,6 +561,9 @@ class CampaignGame:
             self.progress.fragments.add(self.room.id)
             self._persist()
             self._announce("Signal fragment recovered.")
+        if "beacon_locked" in self.world.events:
+            missing = ", ".join(name for move, name in _TECHNIQUE_NAMES.items() if move not in self.attempt_moves)
+            self._announce(f"Beacon waiting for {missing}.")
         if self.world.won:
             self._finish_room()
         elif "secret" in self.world.events and self.room.branch:
@@ -580,7 +628,11 @@ class CampaignGame:
                     self._return_room = ""
                     self._enter(chosen)
                 else:
-                    self._announce("Signal locked. Clear earlier rooms or recover clues.")
+                    prerequisite = _COURSE_REQUIREMENTS.get(chosen)
+                    if prerequisite is None:
+                        self._announce("Signal locked. Clear earlier rooms or recover clues.")
+                    else:
+                        self._announce(f"Clear {ROOM_BY_ID[prerequisite].title} to open this drill.")
             else:
                 self.selection = chart_step(
                     self.selection,
