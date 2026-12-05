@@ -90,6 +90,8 @@ python -m tools.campaign_demo controls-window
 | [游戏数据](src/tidelight/data/) | 原创房间和随包分发的点阵字体 |
 | [测试](tests/) | 移动、存档、键位、渲染和通关回归 |
 | [工具](tools/) | 固定输入回放、窗口验收和录屏脚本 |
+| [Python 课程汇报素材](docs/python-course-notes.md) | 实现讲解、算法示例、整理前后验证和演示取材 |
+| [Python 课程汇报 PPT](docs/汐の塔_TideLight_Python课程汇报.pptx) | 五分钟课堂汇报，含讲解备注、问答和内嵌演示 |
 | [OpenSpec](openspec/) | 当前规格与历次设计、任务和验收记录 |
 
 - [路线改版预览](汐の塔-路线改版预览.mp4)展示检修沟、转子房、防波堤，以及几条深渊试炼的路线。
