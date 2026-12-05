@@ -60,7 +60,15 @@ ARCHIVE_ITEMS = {f"{room.id}:{item.kind}": item for room in ROOMS for item in ro
 HADAL_KEYS = frozenset(("dry-dock:core", "blind-pocket:core"))
 _KEYED_TRIALS = frozenset(("abyss-crown", "hadal-engine"))
 TRIAL_FRAGMENTS = 8
-SAVE_VERSION = 1
+SAVE_VERSION = 2
+
+
+class UnsupportedSaveVersion(ValueError):
+    """The save file predates the current schema and must be rebuilt."""
+
+    def __init__(self, version: object) -> None:
+        super().__init__(f"Unsupported save version {version!r}")
+        self.version = version
 TRANSITION_DURATIONS = {"room": 14, "resume": 8, "menu": 9, "continuous": 0}
 RESUME_ACTIONS = frozenset(("jump", "dash", "left", "right", "up", "down"))
 _SETTINGS_TOGGLES = {"assist": "Assist", "reduced_motion": "Reduced motion", "muted": "Sound"}
@@ -133,8 +141,10 @@ class Progress:
 
     @classmethod
     def decode(cls, data: object) -> "Progress":
-        if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != SAVE_VERSION:
+        if not isinstance(data, dict) or type(data.get("version")) is not int:
             raise ValueError("Unsupported save format")
+        if data["version"] != SAVE_VERSION:
+            raise UnsupportedSaveVersion(data["version"])
         result = cls()
         current = data.get("current", result.current)
         if not isinstance(current, str):
@@ -152,12 +162,7 @@ class Progress:
         best = data.get("best", {})
         if not isinstance(best, dict) or not all(type(ticks) is int and ticks > 0 for ticks in best.values()):
             raise ValueError("Invalid room times in save")
-        revisions = data.get("best_revisions", {})
-        if not isinstance(revisions, dict) or not all(type(revision) is int and revision > 0
-                                                      for revision in revisions.values()):
-            raise ValueError("Invalid room time revisions in save")
-        result.best = {room: ticks for room, ticks in best.items()
-                       if room in ROOM_BY_ID and ROOM_BY_ID[room].layout_revision == revisions.get(room, 1)}
+        result.best = {room: ticks for room, ticks in best.items() if room in ROOM_BY_ID}
 
         for name in ("hidden_ending", "assist", "reduced_motion", "muted"):
             value = data.get(name, False)
@@ -178,8 +183,6 @@ class Progress:
             "secrets": sorted(self.secrets),
             "briefings": sorted(self.briefings),
             "best": dict(sorted(self.best.items())),
-            "best_revisions": {room: ROOM_BY_ID[room].layout_revision for room in sorted(self.best)
-                               if room in ROOM_BY_ID and ROOM_BY_ID[room].layout_revision > 1},
             "hidden_ending": self.hidden_ending,
             "assist": self.assist,
             "reduced_motion": self.reduced_motion,
@@ -248,13 +251,24 @@ class SaveFile:
         except FileNotFoundError:
             return Progress()
 
+    def _archive_legacy(self, version: object) -> None:
+        backup = self.path.with_name(f"{self.path.name}.v{version}.bak")
+        self.path.replace(backup)
+
+    def _read_latest(self) -> Progress:
+        try:
+            return self._read_disk()
+        except UnsupportedSaveVersion as error:
+            self._archive_legacy(error.version)
+            return Progress()
+
     def _warn_unreadable(self) -> None:
         self._read_failed = True
         self.warning = "Cannot read save. Progress is session-only."
 
     def read(self) -> Progress:
         try:
-            progress = self._read_disk()
+            progress = self._read_latest()
         except (OSError, ValueError):
             self._warn_unreadable()
             return Progress()
@@ -271,7 +285,7 @@ class SaveFile:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with _save_lock(self.path):
                 try:
-                    latest = self._read_disk()
+                    latest = self._read_latest()
                 except (OSError, ValueError):
                     self._warn_unreadable()
                     return
@@ -325,10 +339,6 @@ def load_room(room: RoomSpec | str) -> World:
     room_id = room.id if isinstance(room, RoomSpec) else room
     filename = f"campaign-{ROOM_BY_ID[room_id].id}.txt"
     world = World.from_text(files("tidelight").joinpath("data", filename).read_text(encoding="utf-8"))
-    world.responsive_input = True
-    world.advanced_moves = True
-    world.neutral_jumps = True
-    world.super_dashes = True
     world.required_techniques = _REQUIRED_MOVES.get(room_id, frozenset())
     return world
 
@@ -336,7 +346,6 @@ def load_room(room: RoomSpec | str) -> World:
 class CampaignGame:
     """Present a series of independent World attempts as one saved campaign."""
 
-    campaign = True
     rooms = ROOMS
     chapters = CHAPTERS
     death_duration = 34

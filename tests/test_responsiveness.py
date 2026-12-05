@@ -86,6 +86,7 @@ def test_tapped_dash_keeps_aim_when_waiting_for_cooldown() -> None:
 
 def test_tapped_jump_still_works_on_last_tick_of_ledge_grace() -> None:
     world = room(floor_width=7)
+    world.advanced_moves = False
     for _ in range(60):
         world.step(held={"right"})
         if not world.player.grounded:
@@ -162,6 +163,7 @@ def test_optional_corner_forgiveness_only_nudges_into_clear_intended_space(clear
     world = room(*tiles)
     legacy = room(*tiles)
     world.responsive_input = True
+    legacy.responsive_input = False
     for trial in (world, legacy):
         trial.player.x = 55.0
         trial.step(held={"jump"}, pressed={"jump"})

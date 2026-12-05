@@ -11,9 +11,8 @@ import pygame
 from .passage_layout import passage_path
 
 if TYPE_CHECKING:
-    from .campaign import Passage
     from .passage_layout import PassagePath
-    from .world import World
+    from .viewmodel import LevelViewModel, PassageViewModel
 
 
 Color = tuple[int, int, int]
@@ -34,7 +33,7 @@ def _smooth(t: float) -> float:
     return t * t * (3 - 2 * t)
 
 
-def _center(world: World) -> Point:
+def _center(world: LevelViewModel) -> Point:
     p = world.player
     return p.x + p.w / 2, p.y + p.h / 2
 
@@ -44,7 +43,7 @@ class PassageView:
 
     def __init__(self, size: tuple[int, int]) -> None:
         self._size = size
-        self._model: Passage | None = None
+        self._model: int | None = None
         self._path: PassagePath | None = None
         self._plate: pygame.Surface | None = None
         self._source: pygame.Surface | None = None
@@ -52,15 +51,15 @@ class PassageView:
         self._origin = (0, 0)
         self._skins: tuple[Skin, Skin] | None = None
 
-    def ready(self, passage: Passage) -> bool:
-        return self._model is passage
+    def ready(self, passage: PassageViewModel) -> bool:
+        return self._model == passage.identity
 
     def prepare(
-        self, passage: Passage, source: pygame.Surface, target: pygame.Surface,
+        self, passage: PassageViewModel, source: pygame.Surface, target: pygame.Surface,
         source_skin: Skin, target_skin: Skin, backdrop: pygame.Surface | None = None,
     ) -> None:
         path = passage_path(passage.link, _center(passage.source_world), _center(passage.target_world))
-        self._model, self._path = passage, path
+        self._model, self._path = passage.identity, path
         self._skins = source_skin, target_skin
         self._source, self._target = source, target
         sx, sy = path.source_origin
@@ -186,7 +185,7 @@ class PassageView:
                 art.set_at((rail, y), FOAM)
 
     @staticmethod
-    def _travel(passage: Passage, progress: float) -> float:
+    def _travel(passage: PassageViewModel, progress: float) -> float:
         if passage.chapter_lines:
             if progress < 0.29:
                 return 0.46 * _smooth(progress / 0.29)
@@ -195,19 +194,21 @@ class PassageView:
             return 0.54 + 0.46 * _smooth((progress - 0.68) / 0.32)
         return _smooth(progress)
 
-    def _still(self, canvas: pygame.Surface, show_target: bool, draw_pilot: PilotPainter) -> None:
-        assert self._model is not None and self._source is not None and self._target is not None
-        world = self._model.target_world if show_target else self._model.source_world
+    def _still(
+        self, canvas: pygame.Surface, passage: PassageViewModel, show_target: bool, draw_pilot: PilotPainter,
+    ) -> None:
+        assert self._model == passage.identity and self._source is not None and self._target is not None
+        world = passage.target_world if show_target else passage.source_world
         canvas.blit(self._target if show_target else self._source, (0, 0))
         player = world.player
         x, y = _center(world)
         draw_pilot(canvas, round(x), round(y + player.h / 2), player.facing, player.dash_ready, 0)
 
-    def draw(self, canvas: pygame.Surface, passage: Passage, motion: bool, draw_pilot: PilotPainter) -> None:
-        assert self._model is passage and self._path is not None and self._plate is not None
+    def draw(self, canvas: pygame.Surface, passage: PassageViewModel, motion: bool, draw_pilot: PilotPainter) -> None:
+        assert self._model == passage.identity and self._path is not None and self._plate is not None
         progress = max(0.0, min(1.0, passage.progress))
         if not motion or progress in (0.0, 1.0):
-            self._still(canvas, progress >= 0.50, draw_pilot)
+            self._still(canvas, passage, progress >= 0.50, draw_pilot)
             return
 
         width, height = self._size
@@ -244,7 +245,7 @@ class PassageView:
         canvas.blit(room, at)
         room.set_alpha(None)
 
-    def _shutters(self, canvas: pygame.Surface, passage: Passage, camera: Point, travel: float) -> None:
+    def _shutters(self, canvas: pygame.Surface, passage: PassageViewModel, camera: Point, travel: float) -> None:
         if passage.link.style != "airlock" or self._path is None or self._skins is None:
             return
         start, entry, exit_port, end = self._path.points

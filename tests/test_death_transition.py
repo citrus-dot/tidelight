@@ -2,7 +2,6 @@
 
 import pytest
 
-from tidelight.app import Game, load_world
 from tidelight.campaign import CampaignGame
 from tidelight.world import TILE_SIZE
 
@@ -114,21 +113,3 @@ def test_fall_pose_records_the_edge_of_the_view_before_respawn() -> None:
     assert game.death_pose is not None
     assert game.death_pose.y >= game.world.height * TILE_SIZE
     assert (game.world.player.x, game.world.player.y) == spawn
-
-
-def test_classroom_demo_keeps_its_instant_respawn_and_simulation_clock() -> None:
-    world = load_world()
-    game = Game(world)
-    game.step(pressed={"start"})
-    spawn = world.player.x, world.player.y
-    for _ in range(85):
-        game.step(held={"right"})
-        if world.deaths:
-            break
-    assert game.mode == "play" and world.deaths == 1
-    assert world.death_pose is not None
-    assert (world.player.x, world.player.y) == spawn
-    elapsed = world.elapsed_ticks
-    game.step(held={"right"})
-    assert world.elapsed_ticks == elapsed + 1
-    assert world.player.x > spawn[0]

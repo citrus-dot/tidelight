@@ -1,0 +1,14 @@
+flowchart TD
+    A["pygame 事件 / 窗口"] --> B["app.py<br/>Keyboard · FixedStepClock · main"]
+    B --> C["campaign.py<br/>CampaignGame 状态机<br/>Progress · SaveFile"]
+    D["world.py<br/>World 单房间有状态模拟"]
+    C -->|"step(held, pressed)"| D
+    D -->|"events · feedback · deaths · won"| C
+    E["story.py<br/>RoomSpec 内容目录"] --> C
+    F["data/campaign-*.txt<br/>40×22 ASCII 地图"] --> C
+    C --> G["viewmodel.py<br/>只读 ViewModel"]
+    G --> H["view.py / campaign_view.py<br/>画布与场景渲染"]
+    H --> I["chapter_art · passage_view<br/>tide_effects · archive_art"]
+    C --> J["audio.py<br/>合成音乐与音效"]
+    B --> K["bindings.py<br/>键位映射与改键校验"]
+    K --> C

@@ -1,17 +1,25 @@
 """Persistence when several game sessions share one local save."""
 
-from tidelight.campaign import CampaignGame, Progress, SaveFile
+import json
+
+from tidelight.campaign import SAVE_VERSION, CampaignGame, Progress, SaveFile
 
 
-def test_old_layout_times_do_not_compete_with_rebuilt_rooms() -> None:
-    legacy = Progress(cleared={"dock", "service"}, fragments={"service"},
-                      best={"dock": 160, "service": 134}).encode()
-    legacy.pop("best_revisions")
-    progress = Progress.decode(legacy)
-    assert progress.best == {"dock": 160}
-    assert progress.cleared == {"dock", "service"} and progress.fragments == {"service"}
-    progress.best["service"] = 153
-    assert Progress.decode(progress.encode()).best == progress.best
+def test_old_save_version_is_archived_and_replaced(tmp_path) -> None:
+    path = tmp_path / "progress.json"
+    path.write_text(
+        json.dumps({"version": 1, "current": "dock", "cleared": ["dock"]}),
+        encoding="utf-8",
+    )
+
+    save = SaveFile(path)
+    assert save.read() == Progress()
+    assert (tmp_path / "progress.json.v1.bak").exists()
+
+    save.write(Progress(current="intake"))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["version"] == SAVE_VERSION
+    assert CampaignGame(SaveFile(path)).progress.current == "intake"
 
 
 def test_title_setting_from_a_stale_game_keeps_new_progress(tmp_path) -> None:

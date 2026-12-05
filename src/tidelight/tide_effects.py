@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING
 import pygame
 
 if TYPE_CHECKING:
-    from .campaign import CampaignGame, VisualCue
+    from .campaign import VisualCue
+    from .viewmodel import CampaignViewModel
     from .world import FeedbackCue
 
 
@@ -101,31 +102,31 @@ class CueEffects:
         self._has_departure = False
 
     @staticmethod
-    def active(game: CampaignGame, kind: str, room_id: str | None = None) -> VisualCue | None:
+    def active(game: CampaignViewModel, kind: str, room_id: str | None = None) -> VisualCue | None:
         span = EFFECT_LIFETIME[kind]
         return next((event for event in reversed(game.visual_cues)
                      if event.cue.kind == kind and (room_id is None or event.room_id == room_id)
                      and 0 <= game.ticks - event.tick < span), None)
 
-    def local(self, game: CampaignGame, kind: str) -> VisualCue | None:
+    def local(self, game: CampaignViewModel, kind: str) -> VisualCue | None:
         event = self.active(game, kind, game.room.id)
         return event if event is not None and event.tick > game.room_started else None
 
     @staticmethod
-    def latest_local(game: CampaignGame, kinds: Collection[str]) -> VisualCue | None:
+    def latest_local(game: CampaignViewModel, kinds: Collection[str]) -> VisualCue | None:
         return next((event for event in reversed(game.visual_cues)
                      if event.cue.kind in kinds and event.room_id == game.room.id
                      and event.tick > game.room_started
                      and 0 <= game.ticks - event.tick < EFFECT_LIFETIME[event.cue.kind]), None)
 
-    def retain_departure(self, game: CampaignGame, old_room: str, old_frame: pygame.Surface) -> None:
+    def retain_departure(self, game: CampaignViewModel, old_room: str, old_frame: pygame.Surface) -> None:
         self._secret = self.active(game, "secret", old_room)
         self._destination = game.room.id
         self._has_departure = self._secret is not None
         if self._has_departure:
             self._departure.blit(old_frame, (0, 0))
 
-    def arrival(self, game: CampaignGame) -> VisualCue | None:
+    def arrival(self, game: CampaignViewModel) -> VisualCue | None:
         event = self._secret if self._destination == game.room.id else None
         if event is None and game.room.secret:
             candidate = self.active(game, "secret")
@@ -145,7 +146,7 @@ class CueEffects:
             pygame.draw.circle(self._halo, (*BRASS, alpha), (50, 50), size)
         canvas.blit(self._halo, (center[0] - 50, center[1] - 50))
 
-    def room(self, canvas: pygame.Surface, game: CampaignGame, ceramic: Color) -> None:
+    def room(self, canvas: pygame.Surface, game: CampaignViewModel, ceramic: Color) -> None:
         for event in game.visual_cues:
             if (event.room_id != game.room.id or event.tick <= game.room_started
                     or event.cue.kind not in EFFECT_LIFETIME):
@@ -315,7 +316,7 @@ class CueEffects:
             pygame.draw.arc(canvas, color if wave < 11 else GOLD, arc, 0.16, 2.86)
             pygame.draw.arc(canvas, color if wave < 11 else GOLD, arc, 3.31, 6.01)
 
-    def reveal(self, canvas: pygame.Surface, game: CampaignGame, spawn: Point) -> bool:
+    def reveal(self, canvas: pygame.Surface, game: CampaignViewModel, spawn: Point) -> bool:
         event = self.arrival(game)
         if event is None:
             return False

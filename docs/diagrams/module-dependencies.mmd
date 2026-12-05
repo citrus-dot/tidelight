@@ -1,0 +1,19 @@
+flowchart LR
+    APP["app.py"] --> CAMPAIGN["campaign.py"]
+    CAMPAIGN --> WORLD["world.py"]
+    CAMPAIGN --> STORY["story.py"]
+    CAMPAIGN --> BINDINGS["bindings.py"]
+    CAMPAIGN --> LAYOUT["passage_layout.py"]
+
+    VIEW["view.py"] --> VM["viewmodel.py"]
+    VIEW -. "延迟导入" .-> CVIEW["campaign_view.py"]
+    CVIEW --> VM
+    CVIEW --> ART["chapter_art.py"]
+    CVIEW --> PVIEW["passage_view.py"]
+    CVIEW --> FX["tide_effects.py"]
+    CVIEW --> ARCHIVE["archive_art.py"]
+    PVIEW --> LAYOUT
+
+    AUDIO["audio.py"] --> CAMPAIGN
+    APP --> AUDIO
+    APP --> VIEW

@@ -9,7 +9,7 @@ from tidelight.campaign import (
 from tidelight.story import CHART_ROWS, ROOMS
 from tools.campaign_demo import chart_dive, expedition, perform, pressure_course, replay
 from tools.campaign_routes import FRAGMENT_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES
-from tools.demo import held_frames
+from tools.input_script import held_frames
 
 
 def press(game: CampaignGame, *actions: str) -> None:

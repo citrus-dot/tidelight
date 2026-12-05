@@ -21,10 +21,8 @@ from .view import HEIGHT, WIDTH, _time
 from .world import CHARGE_RIG_TICKS, ECHO_PULSE_TICKS, ECHO_TICKS, MAX_ENERGY, TILE_SIZE
 
 if TYPE_CHECKING:
-    from .campaign import CampaignGame
-    from .story import RoomSpec
     from .view import View
-    from .world import World
+    from .viewmodel import CampaignViewModel, LevelViewModel, RoomViewModel
 
 
 Color = tuple[int, int, int]
@@ -303,7 +301,7 @@ class CampaignView:
         self._art_cache: dict[str, pygame.Surface] = {}
         self._objects: list[tuple[str, int, int]] = []
         self._particles: list[Particle] = []
-        self._last_effect: tuple[World, int] | None = None
+        self._last_effect: tuple[int, int] | None = None
         self._mode = ""
         self._mode_tick = 0
         self._previous_mode = ""
@@ -362,10 +360,10 @@ class CampaignView:
             self.canvas.blit(self._veil, area.topleft, pygame.Rect(0, 0, area.w, area.h))
 
     @staticmethod
-    def _motion(game: CampaignGame) -> bool:
+    def _motion(game: CampaignViewModel) -> bool:
         return getattr(game, "presentation_motion", not game.progress.reduced_motion)
 
-    def draw(self, game: CampaignGame) -> pygame.Surface:
+    def draw(self, game: CampaignViewModel) -> pygame.Surface:
         if self._presented_room and self._presented_room != game.room.id:
             self._connected_arrival = self._mode == "passage" or game.transition_kind == "continuous"
             if not self._connected_arrival:
@@ -412,7 +410,7 @@ class CampaignView:
         self._previous_frame.blit(self.canvas, (0, 0))
         return self.canvas
 
-    def _blend_transition(self, game: CampaignGame) -> None:
+    def _blend_transition(self, game: CampaignViewModel) -> None:
         if (not self._previous_mode or not self._motion(game) or game.mode in {"death", "passage"}
                 or self._previous_mode == "passage"):
             return
@@ -473,14 +471,14 @@ class CampaignView:
             offset = round(sin(tick * tau / 260) * 11)
             pygame.draw.line(self.canvas, (84, 92, 69), (x + 4, y - 1), (WIDTH - 2, y + offset))
 
-    def _shortcuts(self, game: CampaignGame, y: int) -> None:
+    def _shortcuts(self, game: CampaignViewModel, y: int) -> None:
         progress = game.progress
         for x, name, state in ((16, "F2 Assist", "on" if progress.assist else "off"),
                                (112, "F3 Motion", "low" if progress.reduced_motion else "full"),
                                (217, "F4 Sound", "off" if progress.muted else "on")):
             self._text(f"{name} {state}", x, y, color=MUTED, font=self._caption)
 
-    def _title(self, game: CampaignGame) -> None:
+    def _title(self, game: CampaignViewModel) -> None:
         self.canvas.blit(self._title_art, (0, 0))
         self._lamp_light(game.ticks, self._motion(game))
         pygame.draw.line(self.canvas, GOLD, (17, 30), (49, 30))
@@ -495,7 +493,7 @@ class CampaignView:
         self._shade(172, pygame.Rect(0, 157, WIDTH, 23))
         self._shortcuts(game, 164)
 
-    def _focus(self, target: Point, game: CampaignGame) -> Point:
+    def _focus(self, target: Point, game: CampaignViewModel) -> Point:
         tick = game.ticks
         if not self._motion(game):
             self._focus_target = self._focus_origin = target
@@ -513,7 +511,7 @@ class CampaignView:
         spread = max(3, len(CHART_ROWS[row]) - 1)
         return 161 + round(126 * column / spread), 36 + 18 * (row - self._chart_start)
 
-    def _chart(self, game: CampaignGame) -> None:
+    def _chart(self, game: CampaignViewModel) -> None:
         self.canvas.blit(self._chart_art, (0, 0))
         self._shade(90)
         self._text("Sector chart", 15, 7, font=self._head)
@@ -592,7 +590,7 @@ class CampaignView:
             self._command("Enter", "Dive", 16, 161, primary=True)
         self._command("Esc", "Return", 234, 161)
 
-    def _settings(self, game: CampaignGame) -> None:
+    def _settings(self, game: CampaignViewModel) -> None:
         self.canvas.blit(self._chart_art, (0, 0))
         self._shade(185)
         self._text("Settings", 16, 8, font=self._head)
@@ -634,7 +632,7 @@ class CampaignView:
             self._command("Enter", "Change", 130, 162, primary=True)
             self._command("Esc", "Return", 232, 162)
 
-    def _prepare_room(self, room: RoomSpec, world: World, colors: Water) -> None:
+    def _prepare_room(self, room: RoomViewModel, world: LevelViewModel, colors: Water) -> None:
         room_id = room.id
         self._room_key = room_id, world.tiles
         if room_id not in self._art_cache:
@@ -657,7 +655,7 @@ class CampaignView:
                     if tile == "P":
                         self._spawn = (col * TILE_SIZE + 4, row * TILE_SIZE + 4)
 
-    def _plate(self, world: World, col: int, row: int, colors: Water) -> None:
+    def _plate(self, world: LevelViewModel, col: int, row: int, colors: Water) -> None:
         x, y = col * TILE_SIZE, row * TILE_SIZE
         pygame.draw.rect(self._plates, colors.shell, (x, y, TILE_SIZE, TILE_SIZE))
         top = row == 0 or world.tiles[row - 1][col] != "#"
@@ -676,7 +674,7 @@ class CampaignView:
             self._plates.set_at((x + 4, y + 3), colors.line)
             self._plates.set_at((x + 5, y + 4), colors.seam)
 
-    def _room_scene(self, room: RoomSpec, world: World, moving: bool) -> Water:
+    def _room_scene(self, room: RoomViewModel, world: LevelViewModel, moving: bool) -> Water:
         """Paint a world plate without the moving pilot, HUD, or view overlays."""
         colors = WATERS[room.chapter - 1]
         if (room.id, world.tiles) != self._room_key:
@@ -694,7 +692,7 @@ class CampaignView:
                 self._entity(tile, x, y, world, colors, ticks)
         return colors
 
-    def _level(self, game: CampaignGame) -> None:
+    def _level(self, game: CampaignViewModel) -> None:
         world = game.world
         moving = self._motion(game)
         colors = self._room_scene(game.room, world, moving)
@@ -702,7 +700,7 @@ class CampaignView:
             self._effects(world, colors)
         else:
             self._particles.clear()
-            self._last_effect = (world, world.elapsed_ticks)
+            self._last_effect = (world.identity, world.elapsed_ticks)
         self._cues.room(self._scene, game, _mix(colors.edge, PAPER, 0.24))
         if game.death_pose is None:
             self._pilot(game, moving, colors)
@@ -726,7 +724,7 @@ class CampaignView:
         if game.mode == "play" and not game.debug:
             self._cue_labels(game)
 
-    def _passage(self, game: CampaignGame) -> None:
+    def _passage(self, game: CampaignViewModel) -> None:
         passage = game.passage
         assert passage is not None
         motion = self._motion(game)
@@ -781,7 +779,7 @@ class CampaignView:
             py = y + offset
             pygame.draw.lines(self._scene, CURRENT, False, ((x + 1, py + 2), (x + 3, py), (x + 5, py + 2)))
 
-    def _entity(self, tile: str, x: int, y: int, world: World, colors: Water, ticks: int) -> None:
+    def _entity(self, tile: str, x: int, y: int, world: LevelViewModel, colors: Water, ticks: int) -> None:
         target = self._scene
         col, row = x // TILE_SIZE, y // TILE_SIZE
         cx, cy = x + 4, y + 4
@@ -830,7 +828,7 @@ class CampaignView:
         elif tile in "L?!":
             self._interactable(tile, x, y, world, colors, ticks)
 
-    def _charge_rig(self, x: int, y: int, world: World, colors: Water) -> None:
+    def _charge_rig(self, x: int, y: int, world: LevelViewModel, colors: Water) -> None:
         cell = x // TILE_SIZE, y // TILE_SIZE
         active = world.charge_at == cell
         nearby = world.near_charge_at == cell
@@ -847,7 +845,7 @@ class CampaignView:
                 pygame.draw.line(self._scene, PAPER if filled == 12 else BRASS,
                                  (x - 2, y - 5), (x - 2 + filled, y - 5))
 
-    def _interactable(self, tile: str, x: int, y: int, world: World, colors: Water, ticks: int) -> None:
+    def _interactable(self, tile: str, x: int, y: int, world: LevelViewModel, colors: Water, ticks: int) -> None:
         target = self._scene
         cell = x // TILE_SIZE, y // TILE_SIZE
         active = world.near_secret_at
@@ -871,7 +869,7 @@ class CampaignView:
             pygame.draw.line(target, BRASS, (x + 2, y - 3), (x + 6, y - 3))
 
     @staticmethod
-    def _echo(target: pygame.Surface, x: int, y: int, world: World, cell: Point, ticks: int) -> None:
+    def _echo(target: pygame.Surface, x: int, y: int, world: LevelViewModel, cell: Point, ticks: int) -> None:
         remaining = getattr(world, "echo_ticks", 0)
         if not remaining or getattr(world, "echo_at", None) != cell:
             return
@@ -884,10 +882,10 @@ class CampaignView:
             if 0 <= phase < 12:
                 pygame.draw.circle(target, GOLD if phase > 6 else BRASS, (x, y - 3), 6 + phase // 2, 1)
 
-    def _effects(self, world: World, colors: Water) -> None:
+    def _effects(self, world: LevelViewModel, colors: Water) -> None:
         tick = world.elapsed_ticks
-        step = world, tick
-        if self._last_effect and (self._last_effect[0] is not world or tick < self._last_effect[1]):
+        step = world.identity, tick
+        if self._last_effect and (self._last_effect[0] != world.identity or tick < self._last_effect[1]):
             self._particles.clear()
         if step != self._last_effect:
             self._last_effect = step
@@ -912,7 +910,7 @@ class CampaignView:
                 color = GOLD if particle.event == "jet" else colors.edge
                 pygame.draw.rect(self._scene, color, (px, py, 2 if age < 5 else 1, 1))
 
-    def _cue_labels(self, game: CampaignGame) -> None:
+    def _cue_labels(self, game: CampaignViewModel) -> None:
         pickup = self._cues.latest_local(game, PICKUPS)
         if pickup is not None:
             age = game.ticks - pickup.tick
@@ -929,7 +927,7 @@ class CampaignView:
                 y = max(28, round(event.cue.y - 18))
                 self._text(label, x, y, color=BRASS, font=self._caption)
 
-    def _technique_marks(self, game: CampaignGame, x: int, y: int) -> None:
+    def _technique_marks(self, game: CampaignViewModel, x: int, y: int) -> None:
         required = game.world.required_techniques
         marks = ((technique, label) for technique, label in _TECHNIQUE_MARKS.items() if technique in required)
         for index, (technique, label) in enumerate(marks):
@@ -939,7 +937,7 @@ class CampaignView:
             self._text(label, left, y, color=color, font=self._caption)
             pygame.draw.line(self.canvas, color, (left, y + 8), (left + 3, y + 8))
 
-    def _pilot(self, game: CampaignGame, moving: bool, colors: Water) -> None:
+    def _pilot(self, game: CampaignViewModel, moving: bool, colors: Water) -> None:
         world = game.world
         player = world.player
         x, y = round(player.x + player.w / 2), round(player.y + player.h)
@@ -963,7 +961,7 @@ class CampaignView:
         if game.debug:
             pygame.draw.rect(self._scene, BRASS, (round(player.x), round(player.y), player.w, player.h), 1)
 
-    def _death_pilot(self, game: CampaignGame, moving: bool, colors: Water) -> None:
+    def _death_pilot(self, game: CampaignViewModel, moving: bool, colors: Water) -> None:
         pose = game.death_pose
         player = game.world.player
         assert pose is not None
@@ -991,7 +989,7 @@ class CampaignView:
             pygame.draw.rect(self._scene, BRASS if index % 3 == 0 else GOLD,
                              (spark_x, spark_y, 2 if age < 5 else 1, 1))
 
-    def _death_shade(self, game: CampaignGame, moving: bool) -> None:
+    def _death_shade(self, game: CampaignViewModel, moving: bool) -> None:
         age = game.death_ticks
         reveal = game.death_duration - 9
         if not moving:
@@ -1009,7 +1007,7 @@ class CampaignView:
             width = self._font.size(label)[0]
             self._text(label, (WIDTH - width) // 2, 102, color=MUTED)
 
-    def _arrive(self, game: CampaignGame, colors: Water) -> None:
+    def _arrive(self, game: CampaignViewModel, colors: Water) -> None:
         kind = getattr(game, "transition_kind", "room")
         duration = max(1, getattr(game, "transition_duration", 14))
         progress = 1 - min(1, game.transition_ticks / duration)
@@ -1027,7 +1025,7 @@ class CampaignView:
                              (sweep, edge), (sweep, HEIGHT - edge))
 
     @staticmethod
-    def _guidance(game: CampaignGame) -> str:
+    def _guidance(game: CampaignViewModel) -> str:
         key = game.key_label("interact")
         if game.world.near_secret:
             return f"{key}  Investigate passage"
@@ -1046,7 +1044,7 @@ class CampaignView:
         practice = game.room.advanced and game.room.track != "hadal"
         return game.room.hint if game.world.player.y >= 33 and (practice or game.world.elapsed_ticks < 220) else ""
 
-    def _hud(self, game: CampaignGame, colors: Water, *, portal: bool = False) -> None:
+    def _hud(self, game: CampaignViewModel, colors: Water, *, portal: bool = False) -> None:
         world = game.world
         self._shade(192, pygame.Rect(0, 0, WIDTH, 15))
         pygame.draw.line(self.canvas, colors.line, (9, 14), (311, 14))
@@ -1084,7 +1082,7 @@ class CampaignView:
         if world.elapsed_ticks < 220 and game.room.id == "dock":
             self._right("Esc pause", 311, 169)
 
-    def _debug(self, world: World) -> None:
+    def _debug(self, world: LevelViewModel) -> None:
         player = world.player
         area = pygame.Rect(8, 19, 182, 39)
         self._shade(235, area)
@@ -1096,7 +1094,7 @@ class CampaignView:
         self._text(f"Jump buffer {world.jump_buffer_ticks}  Edge grace {world.coyote_ticks}",
                    13, 45, font=self._caption)
 
-    def _pause(self, game: CampaignGame) -> None:
+    def _pause(self, game: CampaignViewModel) -> None:
         self._shade(211)
         self._text("Dive paused", 36, 30, font=self._head)
         context = game.passage.link.label if game.passage is not None else game.room.title
@@ -1113,7 +1111,7 @@ class CampaignView:
             self._text(line, 38, 140 + offset * 9, color=MUTED, font=self._caption)
         self._shortcuts(game, 164)
 
-    def _radio(self, game: CampaignGame) -> None:
+    def _radio(self, game: CampaignViewModel) -> None:
         self._shade(63 if self._arrival_radio else 157)
         beacon = self._cues.local(game, "win")
         if beacon is not None:
@@ -1158,7 +1156,7 @@ class CampaignView:
             self._command("J", "View art", 153, footer)
         self._command("Esc", "Close", 240, footer)
 
-    def _archive_reward(self, game: CampaignGame) -> None:
+    def _archive_reward(self, game: CampaignViewModel) -> None:
         self._archive_art.draw(self.canvas, game.ticks - self._mode_tick, self._motion(game))
         pygame.draw.line(self.canvas, GOLD, (18, 19), (46, 19))
         self._text("Archive", 16, 25, font=self._head)
@@ -1169,7 +1167,7 @@ class CampaignView:
             draw_pickup(self.canvas, kind, 23 + 15 * index, 132)
         self._command("Enter / Esc", "Return", 18, 158, primary=True)
 
-    def _clear(self, game: CampaignGame) -> None:
+    def _clear(self, game: CampaignViewModel) -> None:
         self._shade(194)
         if self._motion(game):
             phase = min(1, (game.ticks - self._mode_tick) / 11)
@@ -1195,7 +1193,7 @@ class CampaignView:
             self._command("Enter", "Next drill" if game.room.advanced else "Continue", 49, 131, primary=True)
             self._command("Tab", "Chart", 188, 131)
 
-    def _ending(self, game: CampaignGame) -> None:
+    def _ending(self, game: CampaignViewModel) -> None:
         self.canvas.blit(self._title_art, (0, 0))
         self._lamp_light(game.ticks, self._motion(game))
         hidden = game.progress.hidden_ending
