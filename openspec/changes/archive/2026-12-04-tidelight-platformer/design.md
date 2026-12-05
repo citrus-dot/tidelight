@@ -1,4 +1,4 @@
-# Design: 潮汐信标 TideLight
+# Design: 汐の塔 TideLight
 
 ## Context
 

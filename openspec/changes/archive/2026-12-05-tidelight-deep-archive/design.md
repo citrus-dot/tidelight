@@ -10,4 +10,4 @@
 - 档案以房间与收集种类组成固定标识，位置由地图数据决定。遗物、备忘录、核心和旧碎片自动保存，最后一件物品触发全收集画面。系统继续记录原始隐藏结局所需的两条回路。
 - 图表滚动保留可见焦点。声音、静态徽记和发光粒子分别反馈结果，减少动态模式保留路线、物品、计数与可读的演出画面。
 
-输入容错参考 Celeste 开发者对狼跳的讲解。课程先拆解动作，再组合高难路线，参考《草莓酱》创作者的分层练习场。关卡、参数、角色、叙事和画面均为《潮汐信标》原创。[Celeste & Forgiveness](https://maddymakesgames.com/articles/celeste_and_forgiveness/index.html) · [Strawberry Jam 创作者频道](https://www.youtube.com/channel/UCOtTmYmHqGM9jdYqh86_53A)
+输入容错参考 Celeste 开发者对狼跳的讲解。课程先拆解动作，再组合高难路线，参考《草莓酱》创作者的分层练习场。关卡、参数、角色、叙事和画面均为《汐の塔》原创。[Celeste & Forgiveness](https://maddymakesgames.com/articles/celeste_and_forgiveness/index.html) · [Strawberry Jam 创作者频道](https://www.youtube.com/channel/UCOtTmYmHqGM9jdYqh86_53A)

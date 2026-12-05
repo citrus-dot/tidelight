@@ -1,4 +1,4 @@
-# Design: 潮汐信标战役
+# Design: 汐の塔战役
 
 ## Context
 

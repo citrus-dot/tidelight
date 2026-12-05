@@ -1,4 +1,4 @@
-# Proposal: 潮汐信标 TideLight
+# Proposal: 汐の塔 TideLight
 
 ## Why
 
