@@ -52,7 +52,7 @@ python -m tidelight
 - 信号碎片、遗物、备忘录与核心在拾取时写入存档。**23 件全收集**后播放像素画庆祝演出。标题或暂停界面按 `J` 打开档案，全收集后在档案里再按一次 `J` 可重播。
 - 留意分岔附近的灯、标线与录音。站里有些旧设备仍会对来客作出回应。
 - 主线全通且收集至少 **8 枚信号碎片**后，选区会开放 **Overpressure**。标准模式的房间成绩会记录为最佳时间，辅助模式同样能解锁进度。
-- 改版场地单独记录成绩。旧版存档会自动备份为 `progress.json.v1.bak`，并以新格式重新开始。
+- 当前版本使用 JSON v2 存档，按房间记录最佳成绩。载入 v1 时，旧文件会备份为 `progress.json.v1.bak`，游戏用新进度开局。
 - macOS 的存档默认位于 `~/Library/Application Support/TideLight/progress.json`。也可以用 `python -m tidelight --save-file /path/to/progress.json` 指定单独的存档用于课堂展示或独立试玩。
 
 ## 进阶动作
@@ -82,6 +82,16 @@ python -m tools.campaign_demo controls-window
 
 `check` 重放自动过门、四处隐藏入口、全收集和 28 间房的通关路线。`window` 通过真实窗口中的按键处理重放完整路线。`controls-window` 使用临时存档检查改键、冲突、取消、恢复默认、重启读取、换房途中暂停与死亡重生。安装 FFmpeg 后，用 `python -m tools.campaign_demo record --refit '路线改版预览副本.mp4'` 可重录新版代表路线。
 
+## Python 课程汇报
+
+[最终版 PPT（第 3 组）](docs/TideLight_课程汇报_组3.pptx)以实机片段开场，依次介绍技术栈、模块分工与主循环、60 Hz 固定步，以及字符地图和程序化表现。下载后用 PowerPoint 放映。第 2 页含演示视频，第 8–10 页是隐藏的问答备用页。
+
+| 配套资料 | 内容 |
+| --- | --- |
+| [Python 课程汇报素材](docs/python-course-notes.md) | 五分钟讲解顺序、Python 实现、算法示例和复现命令 |
+| [程序架构](docs/architecture.md) | MVVM 分工、模块依赖及每帧执行顺序 |
+| [前端与 PPT 设计工作流](docs/design-workflow.md) | 从定稿提取布局规则并核验成品 |
+
 ## 项目文件与录屏
 
 | 位置 | 内容 |
@@ -90,8 +100,6 @@ python -m tools.campaign_demo controls-window
 | [游戏数据](src/tidelight/data/) | 原创房间和随包分发的点阵字体 |
 | [测试](tests/) | 移动、存档、键位、渲染和通关回归 |
 | [工具](tools/) | 固定输入回放、窗口验收和录屏脚本 |
-| [Python 课程汇报素材](docs/python-course-notes.md) | 实现讲解、算法示例、整理前后验证和演示取材 |
-| [Python 课程汇报 PPT](docs/汐の塔_TideLight_Python课程汇报.pptx) | 五分钟课堂汇报，含讲解备注、问答和内嵌演示 |
 | [OpenSpec](openspec/) | 当前规格与历次设计、任务和验收记录 |
 
 - [路线改版预览](汐の塔-路线改版预览.mp4)展示检修沟、转子房、防波堤，以及几条深渊试炼的路线。
@@ -100,6 +108,7 @@ python -m tools.campaign_demo controls-window
 - [进阶预览](汐の塔-进阶预览.mp4)展示 0.5.0 的破板、隐藏入口与 Surge Lock 连招。
 - [界面细节预览](汐の塔-细节预览.mp4)展示点阵字体、键位设置、死亡重生和战役房间，在最终房间前结束。
 - [早期战役录屏](汐の塔-战役预览.mp4)包含隐藏路线和结局。
+- [初版课堂录屏](汐の塔-演示.mp4)记录早期单房版本的练习路线和通关，约 3 分 21 秒。
 
 角色、关卡、对白、场景美术和合成音频均由本项目制作。战役随包提供两套点阵风格字库及原版许可证文本。[Silkscreen 作者库](https://github.com/googlefonts/silkscreen) · [Silkscreen 许可证](src/tidelight/data/fonts/Silkscreen-OFL.txt) · [Tiny5 作者库](https://github.com/Gissio/font_Tiny5) · [Tiny5 许可证](src/tidelight/data/fonts/Tiny5-OFL.txt)
 
