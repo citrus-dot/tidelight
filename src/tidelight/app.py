@@ -2,8 +2,6 @@
 
 import argparse
 from collections import deque
-from collections.abc import Collection
-from importlib.resources import files
 from pathlib import Path
 
 import pygame
@@ -12,7 +10,7 @@ from .audio import Audio
 from .bindings import keymap
 from .campaign import CampaignGame, SaveFile, default_save_path
 from .view import HEIGHT, WIDTH, View
-from .world import DIRECTION_AXES, TICK_HZ, World
+from .world import DIRECTION_AXES, TICK_HZ
 
 
 KEY_ACTION = keymap({})
@@ -118,51 +116,10 @@ class FixedStepClock:
         return steps
 
 
-class Game:
-    """Drive the original single-room demo from a keyboard or replay."""
-
-    campaign = None
-
-    def __init__(self, world: World) -> None:
-        self.world = world
-        self.mode = "title"
-        self.debug = False
-        self.ticks = 0
-
-    def step(
-        self, held: Collection[str] = (), pressed: Collection[str] = ()
-    ) -> None:
-        self.ticks += 1
-        if "debug" in pressed:
-            self.debug = not self.debug
-        if "back" in pressed:
-            self.mode = "title"
-            return
-        if self.mode == "title":
-            if "start" in pressed:
-                self.world.reset()
-                self.mode = "play"
-            return
-        if "restart" in pressed or (self.mode == "win" and "start" in pressed):
-            self.world.reset()
-            self.mode = "play"
-            return
-        if self.mode == "play":
-            self.world.step(held, pressed)
-            if self.world.won:
-                self.mode = "win"
-
-
-def load_world() -> World:
-    room = files("tidelight").joinpath("data", "station.txt")
-    return World.from_text(room.read_text(encoding="utf-8"))
-
-
-def advance_input(game: CampaignGame | Game, keyboard: Keyboard) -> None:
-    if game.campaign:
-        keyboard.configure(game)
+def advance_input(game: CampaignGame, keyboard: Keyboard) -> None:
+    keyboard.configure(game)
     held, pressed = keyboard.snapshot()
-    if game.campaign and (key := keyboard.take_captured_key()) is not None:
+    if (key := keyboard.take_captured_key()) is not None:
         game.capture_binding(key)
     game.step(held, pressed)
 
@@ -176,41 +133,37 @@ def viewport(size: tuple[int, int]) -> pygame.Rect:
     return area
 
 
-def main(*, demo: bool | None = None, save_path: Path | None = None) -> None:
-    if demo is None:
+def main(*, save_path: Path | None = None) -> None:
+    if save_path is None:
         parser = argparse.ArgumentParser(description="TideLight, an underwater precision platformer")
-        parser.add_argument("--demo", action="store_true", help="open the original single-room demo")
         parser.add_argument("--save-file", type=Path, help="read and write campaign progress at this path")
-        options = parser.parse_args()
-        demo, save_path = options.demo, options.save_file
+        save_path = parser.parse_args().save_file
 
     pygame.display.init()
     try:
-        audio = None if demo else Audio()
+        audio = Audio()
         desktop_width, desktop_height = pygame.display.get_desktop_sizes()[0]
         scale = max(1, min(4, desktop_width // WIDTH, (desktop_height - 56) // HEIGHT))
         pygame.display.set_mode((WIDTH * scale, HEIGHT * scale), pygame.RESIZABLE)
         pygame.display.set_caption("TideLight")
 
-        game = Game(load_world()) if demo else CampaignGame(SaveFile(save_path or default_save_path()))
+        game = CampaignGame(SaveFile(save_path or default_save_path()))
         view = View()
-        keyboard = Keyboard() if demo else Keyboard(prefer_recent_direction=True)
+        keyboard = Keyboard(prefer_recent_direction=True)
         ticker = FixedStepClock()
         clock = pygame.time.Clock()
         scaled: pygame.Surface | None = None
 
         while True:
             elapsed_ms = clock.tick(60)
-            if game.campaign:
-                keyboard.configure(game)
+            keyboard.configure(game)
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     return
                 keyboard.handle(event)
             for _ in range(ticker.advance(elapsed_ms)):
                 advance_input(game, keyboard)
-                if audio is not None:
-                    audio.tick(game)
+                audio.tick(game)
 
             canvas = view.draw(game)
             screen = pygame.display.get_surface()
@@ -222,5 +175,8 @@ def main(*, demo: bool | None = None, save_path: Path | None = None) -> None:
                 screen.fill((2, 8, 16))
             screen.blit(scaled, area)
             pygame.display.flip()
+    except Exception:
+        import traceback
+        traceback.print_exc()
     finally:
         pygame.quit()

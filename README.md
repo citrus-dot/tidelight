@@ -52,8 +52,8 @@ python -m tidelight
 - 信号碎片、遗物、备忘录与核心在拾取时写入存档。**23 件全收集**后播放像素画庆祝演出。标题或暂停界面按 `J` 打开档案，全收集后在档案里再按一次 `J` 可重播。
 - 留意分岔附近的灯、标线与录音。站里有些旧设备仍会对来客作出回应。
 - 主线全通且收集至少 **8 枚信号碎片**后，选区会开放 **Overpressure**。标准模式的房间成绩会记录为最佳时间，辅助模式同样能解锁进度。
-- 改版场地单独记录成绩。旧档仍可读取原有的通关、藏品、暗道与设置。
-- macOS 的存档默认位于 `~/Library/Application Support/TideLight/progress.json`。也可以用 `python -m tidelight --save-file /path/to/progress.json` 指定单独的存档用于课堂演示。
+- 改版场地单独记录成绩。旧版存档会自动备份为 `progress.json.v1.bak`，并以新格式重新开始。
+- macOS 的存档默认位于 `~/Library/Application Support/TideLight/progress.json`。也可以用 `python -m tidelight --save-file /path/to/progress.json` 指定单独的存档用于课堂展示或独立试玩。
 
 ## 进阶动作
 
@@ -100,11 +100,6 @@ python -m tools.campaign_demo controls-window
 - [进阶预览](汐の塔-进阶预览.mp4)展示 0.5.0 的破板、隐藏入口与 Surge Lock 连招。
 - [界面细节预览](汐の塔-细节预览.mp4)展示点阵字体、键位设置、死亡重生和战役房间，在最终房间前结束。
 - [早期战役录屏](汐の塔-战役预览.mp4)包含隐藏路线和结局。
-- [初版课堂演示](汐の塔-演示.mp4)逐段讲解冲刺、蹬墙跳、攀爬和调试界面。
-
-## 初版单房演示
-
-`python -m tidelight --demo` 打开初版课堂关。原始路线依次展示冲刺跨过断桥、蹬墙跳上维修台、抓墙登顶点亮信标。 `python -m tools.demo check` 重放初版 254 步通关，`python -m tools.demo window --seconds 300` 可复验初版窗口。原课堂视频和录制脚本随目录保留。
 
 角色、关卡、对白、场景美术和合成音频均由本项目制作。战役随包提供两套点阵风格字库及原版许可证文本。[Silkscreen 作者库](https://github.com/googlefonts/silkscreen) · [Silkscreen 许可证](src/tidelight/data/fonts/Silkscreen-OFL.txt) · [Tiny5 作者库](https://github.com/Gissio/font_Tiny5) · [Tiny5 许可证](src/tidelight/data/fonts/Tiny5-OFL.txt)
 

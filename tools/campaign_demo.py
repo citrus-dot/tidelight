@@ -24,7 +24,7 @@ from tidelight.view import View
 from tidelight.world import TICK_HZ
 from tools.campaign_routes import ECHO_ROUTES, FRAGMENT_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES, Route
 from tools.connector_routes import BRANCH_CONTINUATIONS
-from tools.demo import held_frames
+from tools.input_script import held_frames
 
 
 Keys = frozenset[str]
@@ -377,7 +377,7 @@ def exercise_window(
             return super().snapshot()
 
     with patch.object(app, "CampaignGame", create_game), patch.object(app, "Keyboard", ScriptKeyboard):
-        app.main(demo=False, save_path=path)
+        app.main(save_path=path)
     if not finished or not path.is_file():
         raise RuntimeError("Window walkthrough did not complete")
     return game

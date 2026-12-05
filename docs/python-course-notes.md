@@ -4,7 +4,7 @@
 
 **按下一次跳跃键后，Python 如何处理输入、更新角色、检查碰撞，并画出结果？** 课程可以沿着这条链路展开。
 
-本文的优化代码片段、性能数据和 153 项测试结果对应课程准备时的本地整理版。
+本文的优化代码片段、性能数据和 150 项测试结果对应课程准备时的本地整理版。
 
 ## 项目结构
 
@@ -29,7 +29,7 @@ flowchart LR
     H --> I[SaveFile 写入 JSON]
 ```
 
-战役包含 **28 间房**。三章主线共 12 间，另有 4 间压力训练与挑战房、3 间深潜训练房、4 间深渊试炼房、4 间隐藏房，以及独立奖励房 Overpressure。全收集共 **23 件**，包括 15 枚信号碎片和 8 件档案藏品。`--demo` 提供独立的初版单房课堂关，使用同一个 `World` 类和自己的动作配置。源码登记了 **29 条有向过场连线**，包括主线、进阶链和隐藏房的往返。
+战役包含 **28 间房**。三章主线共 12 间，另有 4 间压力训练与挑战房、3 间深潜训练房、4 间深渊试炼房、4 间隐藏房，以及独立奖励房 Overpressure。全收集共 **23 件**，包括 15 枚信号碎片和 8 件档案藏品。源码登记了 **29 条有向过场连线**，包括主线、进阶链和隐藏房的往返。
 
 ## 最适合在课堂展开的三个实现
 
@@ -61,7 +61,7 @@ return any(cell in self._currents for cell in cells)
 
 ### 3. 生成器如何重放一次通关
 
-`tools.demo.held_frames` 把 `(持续步数, 动作字符串)` 展开为每步的 `frozenset`。单房和战役共用 `input_frames`，以集合差 `held - previous` 得到刚按下的动作。脚本每产出一帧，就通过相同的 `game.step` 入口推进状态。战役的 `follow` 可以在 `yield` 后读取刚刚发生的事件，并通过 `return events` 把它们交给 `yield from` 的外层。路线由预先编写的输入序列构成，测试可以断言到达房间、触发回声或取得藏品。见 [`held_frames`、`input_frames`](../tools/demo.py) 和 [`follow`、`replay`](../tools/campaign_demo.py)。
+`tools.input_script.held_frames` 把 `(持续步数, 动作字符串)` 展开为每步的 `frozenset`。回放与战役共用 `input_frames`，以集合差 `held - previous` 得到刚按下的动作。脚本每产出一帧，就通过相同的 `game.step` 入口推进状态。战役的 `follow` 可以在 `yield` 后读取刚刚发生的事件，并通过 `return events` 把它们交给 `yield from` 的外层。路线由预先编写的输入序列构成，测试可以断言到达房间、触发回声或取得藏品。见 [`held_frames`、`input_frames`](../tools/input_script.py) 和 [`follow`、`replay`](../tools/campaign_demo.py)。
 
 ```python
 previous: frozenset[str] = frozenset()
@@ -93,32 +93,30 @@ for held in actions:
 在项目根目录运行。以下 `python` 指已经安装项目及测试依赖的解释器，安装方式见 [README](../README.md#启动)。
 
 ```sh
-python -m tidelight --demo
+python -m tidelight
 python -m pytest -q
-python -m tools.demo check
 python -m tools.campaign_demo check
 python -m tools.campaign_demo controls-window
 ```
 
 | 回放范围 | 通过房间 | 碎片 | 隐藏入口 | 死亡 | 游戏逻辑步 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 初版单房 | 1 | — | — | 0 | 254 |
 | 战役主线 | 12 | 9 | 0 | 0 | 2,098 |
 | 加主线支线与奖励 | 15 | 12 | 2 | 0 | 2,827 |
 | 完成压力课程 | 19 | 12 | 2 | 0 | 3,463 |
 | 完整战役与档案 | 28 | 15 | 4 | 0 | 6,229 |
 
-整理前后复跑得到上表同样的结果，完整回放取得 **23/23** 件藏品。游戏逻辑步是回放统计中的游戏内计数，过场、菜单和阅读停留另有各自的时间。单房的 254 步约为 4.23 秒模拟时间，适合现场讲解后快速演示。
+整理前后复跑得到上表同样的结果，完整回放取得 **23/23** 件藏品。游戏逻辑步是回放统计中的游戏内计数，过场、菜单和阅读停留另有各自的时间。
 
-- **自动化测试。** 本机 macOS 上，CPython 3.12.13 和 3.15.2 各通过 **153 项** pytest 测试，两套环境均通过单房和战役回放。
-- **安装检查。** 在独立的 Python 3.12 环境安装包后，从项目目录之外运行 `python -m tidelight --help` 和 `tidelight --help`，加载全部地图、检查两套字体资源，并绘制单房和战役标题画面。
+- **自动化测试。** 本机 macOS 上，CPython 3.12.13 和 3.15.2 各通过 **150 项** pytest 测试，两套环境均通过战役回放。
+- **安装检查。** 在独立的 Python 3.12 环境安装包后，从项目目录之外运行 `python -m tidelight --help` 和 `tidelight --help`，加载全部地图、检查两套字体资源，并绘制战役标题画面。
 - **原生窗口。** macOS Cocoa 窗口通过 `controls-window`，覆盖改键冲突、取消、实际跳跃、过场中暂停、死亡重生、重新启动读取和恢复默认。验收用了临时存档。
 
 ## 以后制作报告和 PPT 时的取材顺序
 
-1. **开场。** 用初版单房的断桥或蹬墙跳片段交代作品，接着展示一次按键从 `Keyboard` 到 `World.step` 的流向。见 [初版课堂演示](../汐の塔-演示.mp4)。
+1. **开场。** 用主线第一章的断桥或蹬墙跳片段交代作品，接着展示一次按键从 `Keyboard` 到 `World.step` 的流向。见 [连缀预览](../汐の塔-连缀预览.mp4)。
 2. **实现。** 把地图字符和游戏截图并排，画出一个角色包围盒覆盖瓦片的示意图。依次展示 `divmod` 固定步、冲刺向量归一化，以及 `_cells` 加集合查询的对比。
-3. **验证。** 演示 `held - previous` 如何得到按下事件，运行 `python -m tools.demo check` 或 `python -m tools.campaign_demo check`。讲书面报告时可补充边界测试、存档合并测试和水流查询测量条件。
+3. **验证。** 演示 `held - previous` 如何得到按下事件，运行 `python -m tools.campaign_demo check`。讲书面报告时可补充边界测试、存档合并测试和水流查询测量条件。
 4. **作品展示。** 用一段换房或喷流关卡收尾。需要展示镜头算法可截取横向通道和竖井，需要展示进阶状态可截取喷流、回充与破板串联。见 [连缀预览](../汐の塔-连缀预览.mp4) 和 [路线改版预览](../汐の塔-路线改版预览.mp4)。
 
 如需现场进入战役，可以用 `python -m tidelight --save-file /path/to/class-demo-progress.json` 指定一份课堂存档。`controls-window` 会在临时目录验证改键、冲突、暂停过场、死亡和重启读取。动作回放覆盖表中所列路线，平台和输入设备的差异可按各自运行环境另做确认。

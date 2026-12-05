@@ -1,0 +1,29 @@
+sequenceDiagram
+    autonumber
+    participant OS as pygame
+    participant Main as app.main
+    participant KB as Keyboard
+    participant Game as CampaignGame
+    participant World as World
+    participant VM as CampaignViewModel
+    participant View as CampaignView
+    participant Audio as Audio
+
+    OS->>Main: 事件 + elapsed_ms
+    Main->>KB: handle(event)
+    Main->>Main: FixedStepClock.advance(elapsed_ms)
+
+    loop 每个固定步
+        Main->>KB: snapshot()
+        KB-->>Main: held / pressed
+        Main->>Game: step(held, pressed)
+        Game->>World: step(held, pressed)
+        World-->>Game: events / feedback / deaths / won
+        Game->>Game: 更新 Progress / mode / 存档
+        Main->>Audio: tick(game)
+    end
+
+    Main->>VM: CampaignViewModel(game)
+    Main->>View: draw(vm)
+    View-->>Main: 320 × 180 canvas
+    Main->>Main: viewport 缩放 + flip

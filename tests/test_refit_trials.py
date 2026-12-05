@@ -6,7 +6,7 @@ from tidelight.campaign import load_room
 from tidelight.world import FeedbackCue, World
 from tools.campaign_routes import Route
 from tools.deep_routes import DEEP_PICKUP_ROUTES, DEEP_ROUTES, DEEP_SECRET_ROUTES, FLOOD_UPPER_ROUTE
-from tools.demo import held_frames
+from tools.input_script import held_frames
 
 
 def replay(room_id: str, route: Route) -> tuple[World, list[FeedbackCue], list[tuple[float, float]]]:

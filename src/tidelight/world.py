@@ -132,11 +132,11 @@ class World:
         self._pixel_width = ROOM_COLUMNS * TILE_SIZE
         self._pixel_height = ROOM_ROWS * TILE_SIZE
         self.assist = False
-        # Campaign rooms opt in. The classroom demo keeps its original movement rules.
-        self.responsive_input = False
-        self.advanced_moves = False
-        self.super_dashes = False
-        self.neutral_jumps = False
+        # Feature toggles used by tests and focused simulations. Campaign rooms keep them on.
+        self.responsive_input = True
+        self.advanced_moves = True
+        self.super_dashes = True
+        self.neutral_jumps = True
         self.required_techniques: frozenset[str] = frozenset()
         self.broken: set[Cell] = set()
         starts: list[tuple[int, int]] = []
