@@ -8,7 +8,7 @@ from tidelight.campaign import (
 )
 from tidelight.story import CHART_ROWS, ROOMS
 from tools.campaign_demo import chart_dive, expedition, perform, pressure_course, replay
-from tools.campaign_routes import FRAGMENT_ROUTES, LOG_ROUTES, SECRET_ROUTES
+from tools.campaign_routes import FRAGMENT_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES
 from tools.demo import held_frames
 
 
@@ -19,6 +19,13 @@ def press(game: CampaignGame, *actions: str) -> None:
 def dismiss(game: CampaignGame) -> None:
     while game.mode == "log":
         press(game, "start")
+
+
+def cross(game: CampaignGame) -> None:
+    assert game.passage is not None
+    for _ in range(game.passage.duration - game.passage.elapsed):
+        game.step()
+    assert game.passage is None
 
 
 def touch(game: CampaignGame, marker: str, *, interact: bool = False) -> None:
@@ -53,12 +60,18 @@ def test_progression_boundary_does_not_apply_transition_input_to_new_room(tmp_pa
     path = tmp_path / "progress.json"
     game = CampaignGame(SaveFile(path))
     start(game)
+    old_world = game.world
     touch(game, "B")
-    assert game.mode == "room_clear"
+    assert game.mode == "passage" and game.room.id == "dock"
     assert game.is_unlocked("intake")
     assert game.resume_id == "intake"
+    assert game.passage.target_room.id == "intake"
+    assert game.passage.source_world is old_world
+    assert game.passage.target_world.elapsed_ticks == 0
 
     press(game, "start", "right", "dash")
+    assert game.mode == "passage" and game.world is old_world
+    cross(game)
     assert game.world.elapsed_ticks == 0
     assert game.world.player.dash_ready
     assert game.room.id == "intake"
@@ -99,15 +112,23 @@ def test_branch_unlock_returns_to_main_path_and_persists(tmp_path) -> None:
     start(game)
     assert not game.is_unlocked("annex")
     touch(game, "?", interact=True)
-    assert game.room.id == "annex" and game.is_unlocked("annex")
-    arrival = game.visual_cues[-1]
-    assert (arrival.room_id, arrival.cue.kind, arrival.tick) == ("service", "secret", game.room_started)
+    assert game.room.id == "service" and game.is_unlocked("annex")
+    departure = game.visual_cues[-1]
+    assert (departure.room_id, departure.cue.kind, departure.tick) == ("service", "secret", game.ticks)
+    parent = game.world
+    parent_position = parent.player.x, parent.player.y
+    parent_time = parent.elapsed_ticks
+    cross(game)
+    assert game.room.id == "annex"
     dismiss(game)
     touch(game, "B")
-    assert "annex" in game.progress.cleared
+    assert "annex" in game.progress.cleared and game.mode == "room_clear"
     press(game, "start")
+    assert game.passage.target_world is parent
+    cross(game)
     assert game.room.id == "service"
-    assert game.world.elapsed_ticks == 0
+    assert game.world is parent and game.world.elapsed_ticks == parent_time
+    assert (game.world.player.x, game.world.player.y) == parent_position
     assert "service" not in game.progress.cleared
     assert CampaignGame(save).is_unlocked("annex")
 
@@ -119,6 +140,11 @@ def test_pressure_course_unlocks_and_saves_without_changing_story_resume(tmp_pat
     assert not any(game.is_unlocked(room.id) for room in ADVANCED_ROOMS)
     start(game)
     touch(game, "B")
+    assert game.passage.link.kind == "chapter" and game.passage.chapter_lines
+    assert "vent" not in game.progress.briefings
+    cross(game)
+    assert game.mode == "play" and "vent" in game.progress.briefings
+    assert "Pressure course opened" in game.notice
     assert [room.id for room in ADVANCED_ROOMS if game.is_unlocked(room.id)] == ["hyper-lock"]
     for _ in replay(game, pressure_course(game)):
         pass
@@ -169,10 +195,30 @@ def test_assist_and_presentation_settings_save_without_awarding_standard_time(tm
     saved = CampaignGame(save).progress
     assert not saved.assist and saved.reduced_motion and saved.muted
 
-    press(game, "select")
-    press(game, "start")
+    cross(game)
+    for _ in replay(game, chart_dive(game, "dock")):
+        pass
     touch(game, "B")
     assert game.progress.best["dock"] == 1
+
+
+def test_reduced_motion_passage_can_pause_without_consuming_inputs() -> None:
+    game = CampaignGame()
+    game.progress.reduced_motion = True
+    start(game)
+    touch(game, "B")
+    passage = game.passage
+    assert passage is not None and passage.duration > 1
+    game.step()
+    press(game, "back")
+    assert game.mode == "pause" and game.passage is passage
+    for _ in range(passage.duration + 1):
+        game.step()
+    assert passage.elapsed == 1 and game.room.id == "dock"
+    press(game, "start", "dash")
+    assert game.mode == "passage"
+    cross(game)
+    assert game.room.id == "intake" and game.world.player.dash_ready
 
 
 def test_corrupt_progress_is_available_for_recovery(tmp_path) -> None:
@@ -210,6 +256,17 @@ def test_every_authored_optional_route_is_reachable() -> None:
             assert result in events and world.deaths == 0, (room_id, result)
             if result == "fragment":
                 assert world.won, room_id
+
+
+def test_refit_main_route_can_use_only_the_basic_move_set() -> None:
+    for room in MAIN_ROOMS:
+        world = load_room(room)
+        world.advanced_moves = world.neutral_jumps = world.super_dashes = False
+        previous = frozenset()
+        for held in held_frames(ROUTES[room.id]):
+            world.step(held, held - previous)
+            previous = held
+        assert world.won and not world.deaths, room.id
 
 
 def test_archive_catalog_matches_authored_pickups() -> None:

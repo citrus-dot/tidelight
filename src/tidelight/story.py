@@ -7,6 +7,22 @@ Dialogue = tuple[tuple[str, str], ...]
 
 CHAPTERS = ("The Unanswered Call", "Below the Pressure Line", "A Light for the Lost")
 CHART_LABELS = (*CHAPTERS, "Side channels", "Pressure drills", "Deep drills", "Hadal trials", "Unmarked returns")
+CHAPTER_SUBTITLES = ("01 / SHORE STATION", "02 / PRESSURE PLANT", "03 / LISTENING ARRAY")
+
+PASSAGE_DIALOGUE: dict[str, Dialogue] = {
+    "vent": (
+        ("CONTROL", "Wet receiver ahead. Still live."),
+        ("KEEL-7", "I'll follow it below."),
+    ),
+    "vault": (
+        ("ARCHIVE", "The call used a KEEL service voice."),
+        ("KEEL-7", "Then who knocked three times?"),
+    ),
+    "beacon": (
+        ("ARCHIVE", "Names loaded. Beacon ready."),
+        ("KEEL-7", "Read them. Keep the line open."),
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +46,7 @@ class RoomSpec:
     advanced: bool = False
     track: str = "pressure"
     items: tuple[ArchiveItem, ...] = ()
+    layout_revision: int = 1
 
     @property
     def optional(self) -> bool:
@@ -59,37 +76,42 @@ ORIGINAL_ROOMS = (
     ),
     RoomSpec(
         "service", "Blind Service", "CH. 1 / THE UNANSWERED CALL", 1,
-        "Dash through the seal. Check the small lamp.",
+        "Break the seal. Use the lit island in the trench.",
         terminal=(("MAINTENANCE TAPE", "The little lamp behind the patch marks our bypass. We ran the spare return line beneath it."),),
         branch="annex",
+        layout_revision=2,
     ),
     RoomSpec(
         "vent", "Exhaust Deck", "CH. 2 / BELOW THE PRESSURE LINE", 2,
-        "Drop onto the jets. Aim for the lit rim.",
+        "Drop onto a jet. Aim for the lit rim.",
         (
             ("KEEL-7", "The crew line is quiet. The return channel is full of breath."),
             ("SURFACE CONTROL", "TideLight was built to hear crews under rock. Follow the wet receiver."),
         ),
         (("VENT CONTROL", "Each falling tide turns the rotor. Each turn buys the recorder eleven seconds."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "upwell", "Upwelling Well", "CH. 2 / BELOW THE PRESSURE LINE", 2,
-        "Let the blue flow lift you to the ledge.",
+        "Let the flow lift you. Jump from the first ledge.",
         terminal=(("DIVE REPORT", "Pumps idle. At slack tide we heard three taps through the pipe. Everybody put their tools down."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "grid", "Relay Grid", "CH. 2 / BELOW THE PRESSURE LINE", 2,
-        "Touch amber midair, then dash again.",
+        "Dash through amber, then dash again.",
         terminal=(("ROUTING TABLE", "Recipient changed from SHORE to EVERY RECEIVER. Override signed M. Vale."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "turbine", "Turbine Crossing", "CH. 2 / BELOW THE PRESSURE LINE", 2,
-        "Jet first. Dash through the relay.",
+        "Jet to amber. Ride the flow, then break the seal.",
         terminal=(("MARA VALE", "Shore cut power. I spent my last turn of the rotor leaving the reply circuit open."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "vault", "Blackbox Vault", "CH. 3 / A LIGHT FOR THE LOST", 3,
-        "Ride the shaft to the high bridge.",
+        "Ride the shaft. Drop below the lit bulkhead.",
         (
             ("ARCHIVE", "Distress packet assembled from watch changes. Reading voice: KEEL service profile."),
             ("KEEL-7", "That explains my voice. Who knocked three times?"),
@@ -97,25 +119,29 @@ ORIGINAL_ROOMS = (
         ),
         terminal=(("MARA VALE", "Three taps, twice, on the spare wire. The lamp above the well leads to the old listening gallery."),),
         branch="observatory",
+        layout_revision=2,
     ),
     RoomSpec(
         "breakwater", "Breakwater", "CH. 3 / A LIGHT FOR THE LOST", 3,
-        "Jet to the relay. Dash through the low seal.",
+        "Jet to amber. Break the seal. Jump from the lamp.",
         terminal=(("OUTER MICROPHONE", "One hull settled beyond the ridge when the tide turned. The knock came through the rock."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "spire", "Antenna Spire", "CH. 3 / A LIGHT FOR THE LOST", 3,
-        "Grip both walls. The exit is left.",
+        "Climb left. Use the right shelf. Jump back left.",
         terminal=(("SURFACE CONTROL", "We hear you now. There is a gap after the last name. Leave it clear."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "beacon", "Last Beacon", "CH. 3 / A LIGHT FOR THE LOST", 3,
-        "Ride the current. Dash through amber, then the seal.",
+        "Break the low seal. Jump left to the upper return.",
         (
             ("ARCHIVE", "Beacon ready. Stored voices: all watches, all names."),
             ("KEEL-7", "Read the names. I'll keep the return line open."),
         ),
         (("BEACON MANIFOLD", "The two return leads complete a receiver circuit. Leave one beat for the reply."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "annex", "Cable Annex", "HIDDEN RELAY / SERVICE", 1,
@@ -215,29 +241,31 @@ EXPEDITION = (
     ),
     RoomSpec(
         "shear-garden", "Shear Garden", "HADAL TRIALS / FEEDER", 2,
-        "Carry speed through the fenced chambers.",
+        "Wave below. Bounce up to the high seal.",
         (("RIG INSTRUCTOR", "Read the next opening while the drive is still carrying you through this one."),),
         advanced=True, track="hadal",
         items=(ArchiveItem("relic", "Current Needle", "This sensor kept turning after shore cut the platform motors."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "flood-knot", "Flood Knot", "HADAL TRIALS / FEEDER", 3,
-        "Follow the current. Listen for the spare return.",
+        "Choose the low seal or the roof vent.",
         (("KEEL-7", "One return lead doubles back. Look for a mark where the station drawing ends."),),
-        branch="blind-pocket", advanced=True, track="hadal",
+        branch="blind-pocket", advanced=True, track="hadal", layout_revision=2,
     ),
     RoomSpec(
         "abyss-crown", "Abyss Crown", "HADAL TRIALS / BLACK SEAL", 3,
-        "Link the marked moves before the far beacon.",
+        "Charge across the basin. Drop below the canopy.",
         (("KEEL-7", "Both seal cores accepted. Let's see where the crew ran when the lower walkways flooded."),),
         advanced=True, track="hadal",
         items=(ArchiveItem("core", "Crown Resonator", "It holds the last rehearsal of the beacon's six-part call."),),
+        layout_revision=2,
     ),
     RoomSpec(
         "hadal-engine", "Hadal Engine", "HADAL TRIALS / BLACK SEAL", 3,
-        "Super to the deck. Wave to the far wall.",
-        (("ARCHIVE", "The last lamp is still wired to the crew's listening table. Find a way to light it."),),
-        advanced=True, track="hadal",
+        "Bounce off the far wall. Turn back to the seal.",
+        (("ARCHIVE", "Super to the transfer deck. Wave to the wall. The last seal is back on the left."),),
+        advanced=True, track="hadal", layout_revision=2,
     ),
     RoomSpec(
         "dry-dock", "Dry Dock", "HIDDEN RETURN / SERVICE SEAL", 1,

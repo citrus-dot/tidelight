@@ -52,6 +52,17 @@ EFFECTS = {
         (0.045, 0.72, Tone(0.25, 590, 470, 0.75)),
         (0.214, 0.39, Tone(0.27, 510, 402, 0.60)),
     )),
+    "bulkhead": Tone(0.24, 115, 47, 0.58, 0.42, grit=0.58, layers=(
+        (0.052, 0.54, Tone(0.075, 592, 316, 0.89, grit=0.46)),
+        (0.148, 0.44, Tone(0.15, 82, 47, 0.48)),
+    )),
+    "chapter_transfer": Tone(0.60, 61, 135, 0.24, 0.40, layers=(
+        (0.12, 0.48, Tone(0.32, 196, 198, 0.21)),
+        (0.37, 0.50, Tone(0.39, 294, 261, 0.29)),
+    )),
+    "passage_current": Tone(0.42, 68, 153, 0.22, 0.26, grit=0.38, layers=(
+        (0.13, 0.46, Tone(0.29, 173, 109, 0.39, grit=0.42)),
+    )),
     "win": Tone(0.75, 196, 196, 0.26, 0.43, layers=(
         (0.07, 0.62, Tone(0.64, 294, 294, 0.23)),
         (0.15, 0.56, Tone(0.62, 392, 392, 0.38)),
@@ -97,10 +108,19 @@ EFFECTS = {
     "page": Tone(0.058, 322, 235, 0.18, 0.12),
 }
 
+@dataclass(frozen=True, slots=True)
+class Score:
+    bass: float
+    fifth: float
+    notes: tuple[tuple[float, float], ...]
+    sustain: float
+    overtone: float
+
+
 SCORES = (
-    (55.0, 82.41, 130.81, 164.81),
-    (48.99, 73.42, 116.54, 146.83),
-    (65.41, 98.0, 155.56, 196.0),
+    Score(55.0, 82.41, ((0.48, 131), (2.20, 165), (5.18, 131), (9.05, 196)), 1.2, 0.35),
+    Score(48.99, 73.42, ((0.52, 117), (1.10, 147), (4.51, 117), (5.10, 147), (8.52, 117)), 0.64, 0.51),
+    Score(65.41, 98.0, ((0.56, 156), (1.34, 233), (5.46, 196), (6.21, 262), (9.28, 156)), 1.8, 0.23),
 )
 
 
@@ -132,20 +152,25 @@ def effect_samples(tone: Tone) -> array:
 
 
 def score_samples(chapter: int) -> array:
-    bass, fifth, low_bell, high_bell = SCORES[chapter - 1]
+    score = SCORES[chapter - 1]
     duration = 12
     # Whole cycles keep the low voices continuous when the buffer loops.
-    bass, fifth = round(bass * duration) / duration, round(fifth * duration) / duration
+    bass = round(score.bass * duration) / duration
+    fifth = round(score.fifth * duration) / duration
     samples = array("h")
     for tick in range(duration * RATE):
         t = tick / RATE
         tide = 0.67 + 0.21 * sin(tau * t / duration)
         bed = (0.58 * sin(tau * bass * t) + 0.29 * sin(tau * fifth * t)) * tide
-        beat = t % 3
-        bell_frequency = low_bell if int(t // 3) in {0, 3} else high_bell
-        phase = tau * bell_frequency * beat
-        bell = (sin(phase) + 0.26 * sin(phase * 2.03)) * min(1.0, beat * 8) * exp(-2.7 * beat)
-        samples.append(round((bed + bell * 0.29) * 9600))
+        samples.append(round(bed * 9600))
+    for delay, frequency in score.notes:
+        start = round(delay * RATE)
+        for tick in range(round(score.sustain * RATE)):
+            beat = tick / RATE
+            phase = tau * frequency * beat
+            envelope = min(1.0, beat * 18, (score.sustain - beat) * 8) * exp(-3.1 * beat / score.sustain)
+            bell = (sin(phase) + score.overtone * sin(phase * 2.03)) * envelope
+            samples[start + tick] += round(bell * 2470)
     return samples
 
 
@@ -167,6 +192,13 @@ class CueTracker:
         if mode == game.mode == "log" and page != game.story_index:
             cues["page"] = None
         return tuple(cues)
+
+
+def ambience_chapter(game: "CampaignGame") -> int:
+    passage = getattr(game, "passage", None)
+    if passage is not None and passage.progress >= 0.55:
+        return passage.target_room.chapter
+    return game.room.chapter
 
 
 class Audio:
@@ -203,8 +235,12 @@ class Audio:
                 self._chapter = 0
             return
 
-        chapter = game.room.chapter
-        target = SCORE_GAIN * (0.48 if game.mode in {"log", "pause", "settings", "death"} else 1.0)
+        passage = getattr(game, "passage", None)
+        chapter = ambience_chapter(game)
+        quiet = game.mode in {"log", "pause", "settings", "death"}
+        if game.mode == "passage" and passage is not None:
+            quiet = bool(passage.dialogue)
+        target = SCORE_GAIN * (0.48 if quiet else 1.0)
         self._gain += (target - self._gain) * 0.14
         if chapter != self._chapter:
             if self._chapter:

@@ -13,13 +13,16 @@ from typing import TYPE_CHECKING
 import pygame
 
 from .archive_art import ArchiveArt
-from .story import CHART_LABELS, CHART_ROWS
+from .chapter_art import chapter_backdrop, passage_backdrop
+from .passage_view import PassageView
+from .story import CHAPTER_SUBTITLES, CHART_LABELS, CHART_ROWS
 from .tide_effects import PICKUPS, PICKUP_TILES, CueEffects, draw_pickup
 from .view import HEIGHT, WIDTH, _time
 from .world import CHARGE_RIG_TICKS, ECHO_PULSE_TICKS, ECHO_TICKS, MAX_ENERGY, TILE_SIZE
 
 if TYPE_CHECKING:
     from .campaign import CampaignGame
+    from .story import RoomSpec
     from .view import View
     from .world import World
 
@@ -285,6 +288,7 @@ class CampaignView:
         self._previous_frame = pygame.Surface((WIDTH, HEIGHT))
         self._transition_frame = pygame.Surface((WIDTH, HEIGHT))
         self._cues = CueEffects((WIDTH, HEIGHT))
+        self._passage_view = PassageView((WIDTH, HEIGHT))
         self._stream = pygame.Surface((TILE_SIZE, TILE_SIZE), pygame.SRCALPHA)
         self._stream.fill((30, 112, 99, 62))
         self._font = _pixel_font("Tiny5-Regular.ttf", 12)
@@ -304,6 +308,7 @@ class CampaignView:
         self._mode_tick = 0
         self._previous_mode = ""
         self._presented_room = ""
+        self._connected_arrival = False
         self._spawn: Point = (0, 0)
         self._arrival_radio = False
         self._focus_origin: Point = (0, 0)
@@ -362,7 +367,9 @@ class CampaignView:
 
     def draw(self, game: CampaignGame) -> pygame.Surface:
         if self._presented_room and self._presented_room != game.room.id:
-            self._cues.retain_departure(game, self._presented_room, self._previous_frame)
+            self._connected_arrival = self._mode == "passage" or game.transition_kind == "continuous"
+            if not self._connected_arrival:
+                self._cues.retain_departure(game, self._presented_room, self._previous_frame)
         self._presented_room = game.room.id
         if self._mode != game.mode:
             self._previous_mode = self._mode
@@ -373,7 +380,8 @@ class CampaignView:
                     self._cues.room(self._transition_frame, game, _mix(colors.edge, PAPER, 0.24))
             self._mode = game.mode
             self._mode_tick = game.ticks
-            self._arrival_radio = game.mode == "log" and self._cues.arrival(game) is not None
+            self._arrival_radio = (game.mode == "log" and not self._connected_arrival
+                                   and self._cues.arrival(game) is not None)
             if game.mode == "select":
                 self._chart_start = -1
         if game.mode == "title":
@@ -386,6 +394,12 @@ class CampaignView:
             self._archive_reward(game)
         elif game.mode == "win":
             self._ending(game)
+        elif game.mode in {"passage", "pause", "log"} and game.passage is not None:
+            self._passage(game)
+            if game.mode == "pause":
+                self._pause(game)
+            elif game.mode == "log":
+                self._radio(game)
         else:
             self._level(game)
             if game.mode == "pause":
@@ -399,7 +413,8 @@ class CampaignView:
         return self.canvas
 
     def _blend_transition(self, game: CampaignGame) -> None:
-        if not self._previous_mode or not self._motion(game) or game.mode == "death":
+        if (not self._previous_mode or not self._motion(game) or game.mode in {"death", "passage"}
+                or self._previous_mode == "passage"):
             return
         if game.mode == "log" and self._cues.arrival(game) is not None:
             return
@@ -619,14 +634,15 @@ class CampaignView:
             self._command("Enter", "Change", 130, 162, primary=True)
             self._command("Esc", "Return", 232, 162)
 
-    def _prepare_room(self, game: CampaignGame, colors: Water) -> None:
-        world = game.world
-        room_id = game.room.id
+    def _prepare_room(self, room: RoomSpec, world: World, colors: Water) -> None:
+        room_id = room.id
         self._room_key = room_id, world.tiles
         if room_id not in self._art_cache:
             seed = sum(ord(letter) * i for i, letter in enumerate(room_id, start=1))
-            art = _water(game.room.chapter, seed)
-            _landmark(art, LANDMARKS[room_id], colors)
+            art = chapter_backdrop(room_id)
+            if art is None:
+                art = _water(room.chapter, seed)
+                _landmark(art, LANDMARKS[room_id], colors)
             self._art_cache[room_id] = art
         self._plates.fill((0, 0, 0, 0))
         self._objects.clear()
@@ -660,14 +676,13 @@ class CampaignView:
             self._plates.set_at((x + 4, y + 3), colors.line)
             self._plates.set_at((x + 5, y + 4), colors.seam)
 
-    def _level(self, game: CampaignGame) -> None:
-        world = game.world
-        colors = WATERS[game.room.chapter - 1]
-        if (game.room.id, world.tiles) != self._room_key:
-            self._prepare_room(game, colors)
-        moving = self._motion(game)
+    def _room_scene(self, room: RoomSpec, world: World, moving: bool) -> Water:
+        """Paint a world plate without the moving pilot, HUD, or view overlays."""
+        colors = WATERS[room.chapter - 1]
+        if (room.id, world.tiles) != self._room_key:
+            self._prepare_room(room, world, colors)
         ticks = world.elapsed_ticks if moving else 0
-        self._scene.blit(self._art_cache[game.room.id], (0, 0))
+        self._scene.blit(self._art_cache[room.id], (0, 0))
         if moving:
             self._silt(ticks, colors)
         for tile, x, y in self._objects:
@@ -676,7 +691,13 @@ class CampaignView:
         self._scene.blit(self._plates, (0, 0))
         for tile, x, y in self._objects:
             if tile != "U":
-                self._entity(tile, x, y, game, colors, ticks)
+                self._entity(tile, x, y, world, colors, ticks)
+        return colors
+
+    def _level(self, game: CampaignGame) -> None:
+        world = game.world
+        moving = self._motion(game)
+        colors = self._room_scene(game.room, world, moving)
         if moving:
             self._effects(world, colors)
         else:
@@ -697,12 +718,53 @@ class CampaignView:
         if game.death_pose is not None:
             self._death_shade(game, moving)
         else:
-            portal = self._cues.reveal(self.canvas, game, self._spawn)
+            if not self._connected_arrival:
+                portal = self._cues.reveal(self.canvas, game, self._spawn)
             if not portal and moving and game.mode == "play" and game.transition_ticks:
                 self._arrive(game, colors)
         self._hud(game, colors, portal=portal)
         if game.mode == "play" and not game.debug:
             self._cue_labels(game)
+
+    def _passage(self, game: CampaignGame) -> None:
+        passage = game.passage
+        assert passage is not None
+        motion = self._motion(game)
+        if not self._passage_view.ready(passage):
+            source = self._room_scene(passage.source_room, passage.source_world, motion)
+            self._cues.room(self._scene, game, _mix(source.edge, PAPER, 0.24))
+            source_plate = self._scene.copy()
+            target = self._room_scene(passage.target_room, passage.target_world, motion)
+            self._passage_view.prepare(
+                passage, source_plate, self._scene.copy(), (source.deep, source.shell, source.edge),
+                (target.deep, target.shell, target.edge), passage_backdrop(passage.target_room.chapter),
+            )
+        self._passage_view.draw(self.canvas, passage, motion, _drone)
+        if game.mode == "log":
+            return
+
+        alpha = round(185 * min(1.0, passage.progress * 12, (1 - passage.progress) * 12)) if motion else 185
+        if not alpha:
+            return
+        if passage.link.kind == "chapter":
+            chapter = passage.target_room.chapter - 1
+            self._shade(alpha, pygame.Rect(0, 0, WIDTH, 43))
+            self._text(CHAPTER_SUBTITLES[chapter], 13, 7, color=BRASS, font=self._caption)
+            self._text(game.chapters[chapter], 12, 19, font=self._head, width=297)
+        else:
+            self._shade(alpha, pygame.Rect(0, 0, WIDTH, 17))
+            self._text(passage.link.label, 11, 2, width=150, color=BRASS)
+            self._right(passage.target_room.title, 308, 4)
+        if passage.dialogue:
+            self._shade(min(230, alpha + 32), pygame.Rect(0, 134, WIDTH, 46))
+            pygame.draw.line(self.canvas, GOLD, (12, 134), (39, 134))
+            for index, (speaker, line) in enumerate(passage.dialogue):
+                y = 141 + 16 * index
+                self._text(speaker, 12, y + 2, color=BRASS, font=self._caption, width=68)
+                self._text(line, 86, y, width=224)
+        elif passage.link.kind == "chapter":
+            self._shade(alpha, pygame.Rect(0, 156, WIDTH, 24))
+            self._text(passage.link.caption, 12, 161, color=MUTED, width=297)
 
     def _silt(self, ticks: int, colors: Water) -> None:
         shade = _mix(colors.haze, colors.surface, 0.2)
@@ -719,9 +781,8 @@ class CampaignView:
             py = y + offset
             pygame.draw.lines(self._scene, CURRENT, False, ((x + 1, py + 2), (x + 3, py), (x + 5, py + 2)))
 
-    def _entity(self, tile: str, x: int, y: int, game: CampaignGame, colors: Water, ticks: int) -> None:
+    def _entity(self, tile: str, x: int, y: int, world: World, colors: Water, ticks: int) -> None:
         target = self._scene
-        world = game.world
         col, row = x // TILE_SIZE, y // TILE_SIZE
         cx, cy = x + 4, y + 4
         if tile == "^":
@@ -982,7 +1043,8 @@ class CampaignView:
             return game.notice
         if game.world.near_charge or game.world.charge_at is not None:
             return f"Hold {game.key_label('dash')} until the rig fills."
-        return game.room.hint if game.room.advanced or game.world.elapsed_ticks < 220 else ""
+        practice = game.room.advanced and game.room.track != "hadal"
+        return game.room.hint if game.world.player.y >= 33 and (practice or game.world.elapsed_ticks < 220) else ""
 
     def _hud(self, game: CampaignGame, colors: Water, *, portal: bool = False) -> None:
         world = game.world
@@ -1011,6 +1073,8 @@ class CampaignView:
         if guide:
             interactive = guide.startswith(f"{game.key_label('interact')}  ")
             pickup = self._cues.latest_local(game, PICKUPS) if guide.endswith(" recovered.") else None
+            label_width = self._font.size(guide)[0] + (23 if pickup is not None else 10)
+            self._shade(168, pygame.Rect(5, 16, min(WIDTH - 10, label_width), 14))
             if pickup is not None:
                 kind = pickup.cue.kind
                 draw_pickup(self.canvas, kind, 14, 23)
@@ -1035,7 +1099,8 @@ class CampaignView:
     def _pause(self, game: CampaignGame) -> None:
         self._shade(211)
         self._text("Dive paused", 36, 30, font=self._head)
-        self._text(game.room.title, 38, 63, color=MUTED)
+        context = game.passage.link.label if game.passage is not None else game.room.title
+        self._text(context, 38, 63, color=MUTED, width=243)
         pygame.draw.line(self.canvas, FOG, (38, 82), (281, 82))
         self._command("Enter / Esc", "Resume", 38, 94, primary=True)
         self._command("Tab", "Sector chart", 38, 119)

@@ -14,14 +14,16 @@ import wave
 import pygame
 
 from tidelight import app
-from tidelight.audio import CueTracker, EFFECTS, RATE, SCORE_GAIN, effect_samples, score_samples
+from tidelight.audio import CueTracker, EFFECTS, RATE, SCORE_GAIN, ambience_chapter, effect_samples, score_samples
 from tidelight.campaign import (
-    ADVANCED_ROOMS, ARCHIVE_ITEMS, COURSE_ENTRY, EXPEDITION_ROOMS, FRAGMENT_ROOMS, MAIN_ROOMS, TECHNIQUES, CampaignGame,
+    ADVANCED_ROOMS, ARCHIVE_ITEMS, COURSE_ENTRY, EXPEDITION_ROOMS, FRAGMENT_ROOMS, HADAL_KEYS, MAIN_ROOMS,
+    TECHNIQUES, CampaignGame,
 )
 from tidelight.story import CHART_ROWS, ORIGINAL_ROOMS
 from tidelight.view import View
 from tidelight.world import TICK_HZ
 from tools.campaign_routes import ECHO_ROUTES, FRAGMENT_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES, Route
+from tools.connector_routes import BRANCH_CONTINUATIONS
 from tools.demo import held_frames
 
 
@@ -35,7 +37,13 @@ def tap(action: str) -> Iterator[Keys]:
     yield frozenset({action})
 
 
+def cross_passage(game: CampaignGame) -> Iterator[Keys]:
+    while game.mode == "passage":
+        yield frozenset()
+
+
 def read_pages(game: CampaignGame) -> Iterator[Keys]:
+    yield from cross_passage(game)
     while game.mode == "log":
         yield from tap("start")
 
@@ -56,7 +64,8 @@ def follow(game: CampaignGame, route: Route) -> Generator[Keys, None, set[str]]:
     return events
 
 
-def walkthrough(game: CampaignGame, *, extras: bool = True, tour: bool = False) -> Iterator[Keys]:
+def walkthrough(game: CampaignGame, *, extras: bool = True, tour: bool = False,
+                before_beacon: bool = False) -> Iterator[Keys]:
     """Yield physical-action sequences and check the visible result as they run."""
     if tour:
         yield from tap("settings")
@@ -88,10 +97,12 @@ def walkthrough(game: CampaignGame, *, extras: bool = True, tour: bool = False) 
 
     for room in MAIN_ROOMS:
         assert game.room.id == room.id, (game.room.id, room.id)
+        route = ROUTES[room.id]
         if tour and room.id == "intake":
             yield from demonstrate_respawn(game)
         if extras and room.branch:
             yield from follow(game, SECRET_ROUTES[room.id])
+            yield from cross_passage(game)
             assert game.room.id == room.branch and game.is_unlocked(room.branch)
             yield from read_pages(game)
             heard = yield from follow(game, ECHO_ROUTES.get(room.branch, ROUTES[room.branch]))
@@ -99,16 +110,18 @@ def walkthrough(game: CampaignGame, *, extras: bool = True, tour: bool = False) 
                 assert "echo" in heard, "The hidden hydrophone did not respond"
             assert game.mode == "room_clear" and room.branch in game.progress.cleared
             yield from tap("start")
-            assert game.room.id == room.id and game.world.elapsed_ticks == 0
+            yield from cross_passage(game)
+            assert game.room.id == room.id and game.world.elapsed_ticks > 0
+            route = BRANCH_CONTINUATIONS[room.id]
 
-        yield from follow(game, ROUTES[room.id])
+        yield from follow(game, route)
         assert room.id in game.progress.cleared
-        if tour and room.id == "spire":
-            assert game.mode == "room_clear"
+        if (tour or before_beacon) and room.id == "spire":
+            assert game.mode == "passage"
+            yield from cross_passage(game)
             return
         if room != MAIN_ROOMS[-1]:
-            assert game.mode == "room_clear"
-            yield from tap("start")
+            assert game.mode == "passage"
         yield from read_pages(game)
 
     assert game.mode == "win"
@@ -129,6 +142,8 @@ def pressure_course(game: CampaignGame) -> Iterator[Keys]:
     from tools.advanced_routes import ADVANCED_ROUTES
 
     assert game.is_unlocked(ADVANCED_ROOMS[0].id)
+    if game.mode == "play":
+        yield from tap("back")
     yield from tap("select")
     assert game.mode == "select"
     for _ in CHART_ROWS:
@@ -144,6 +159,7 @@ def pressure_course(game: CampaignGame) -> Iterator[Keys]:
 
     for room, required in zip(ADVANCED_ROOMS, _DRILL_MOVES, strict=True):
         yield from tap("start")
+        yield from cross_passage(game)
         assert game.room == room
         yield from read_pages(game)
         events = yield from follow(game, ADVANCED_ROUTES[room.id])
@@ -202,6 +218,7 @@ def expedition(game: CampaignGame) -> Iterator[Keys]:
         channel = next(room.branch for room in game.rooms if room.id == parent)
         yield from chart_dive(game, parent)
         yield from follow(game, DEEP_SECRET_ROUTES[parent])
+        yield from cross_passage(game)
         assert game.room.id == channel and channel in game.progress.secrets
         yield from read_pages(game)
         yield from follow(game, DEEP_PICKUP_ROUTES.get(channel, DEEP_ROUTES[channel]))
@@ -232,6 +249,22 @@ def expedition_preview(game: CampaignGame) -> Iterator[Keys]:
         yield from chart_dive(game, room_id)
         yield from follow(game, DEEP_PICKUP_ROUTES.get(room_id, DEEP_ROUTES[room_id]))
     assert game.collection_complete
+
+
+def refit_preview(game: CampaignGame) -> Iterator[Keys]:
+    """Show representative routes from the chart without revealing the hidden entrances."""
+    from tools.deep_routes import DEEP_ROUTES, FLOOD_UPPER_ROUTE
+
+    showcase = ("service", "turbine", "breakwater", "spire", "shear-garden", "flood-knot", "hadal-engine")
+    game.progress.cleared.update(room.id for room in game.rooms if room.id not in showcase)
+    game.progress.collectibles.update(HADAL_KEYS)
+    for room_id in showcase:
+        if game.room.id != room_id or game.mode != "play":
+            yield from chart_dive(game, room_id)
+        route = FLOOD_UPPER_ROUTE if room_id == "flood-knot" else DEEP_ROUTES.get(room_id, ROUTES.get(room_id))
+        assert route is not None
+        yield from follow(game, route)
+        yield from read_pages(game)
 
 
 def demonstrate_respawn(game: CampaignGame) -> Iterator[Keys]:
@@ -389,8 +422,12 @@ def verify_controls_window() -> None:
             if game.mode != "play":
                 break
             yield frozenset(key_codes[action] for action in held)
-        assert game.mode == "room_clear"
-        yield from physical_tap(pygame.K_RETURN)
+        assert game.mode == "passage"
+        yield from physical_tap(pygame.K_ESCAPE)
+        assert game.mode == "pause" and game.passage is not None
+        yield from physical_tap(pygame.K_ESCAPE)
+        for _ in cross_passage(game):
+            yield frozenset()
         assert game.room.id == "intake"
         for held in demonstrate_respawn(game):
             if game.mode == "death":
@@ -417,7 +454,7 @@ def verify_controls_window() -> None:
         exercise_window(path, rebind_and_dive)
         game = exercise_window(path, reload_and_reset)
         assert CampaignGame(game.save).key_label("jump") == "Z"
-        print("Remap, conflict, cancel, live jump, death, reload and defaults verified")
+        print("Remap, conflict, cancel, live jump, paused passage, death, reload and defaults verified")
 
 
 def soundtrack(
@@ -448,7 +485,8 @@ def soundtrack(
         stream.writeframes(mix.tobytes())
 
 
-def record(output: Path, *, tour: bool = False, advanced: bool = False, deep: bool = False) -> None:
+def record(output: Path, *, tour: bool = False, advanced: bool = False, deep: bool = False,
+           connections: bool = False, refit: bool = False) -> None:
     encoder = shutil.which("ffmpeg")
     if encoder is None:
         raise RuntimeError("FFmpeg with libx264 is required to record a preview")
@@ -458,7 +496,7 @@ def record(output: Path, *, tour: bool = False, advanced: bool = False, deep: bo
     game = CampaignGame()
     view = View()
     cue_tracker = CueTracker()
-    fps = TICK_HZ if advanced or deep else VIDEO_FPS
+    fps = TICK_HZ if advanced or deep or connections or refit else VIDEO_FPS
     frame_step = TICK_HZ // fps
     scale_duration = fps // VIDEO_FPS
     with TemporaryDirectory(prefix=".tidelight-preview-", dir=output.parent) as directory:
@@ -480,15 +518,20 @@ def record(output: Path, *, tour: bool = False, advanced: bool = False, deep: bo
                 last_panel = None
                 chapters = [(0, game.room.chapter)]
                 cues = []
-                if deep:
+                if refit:
+                    frames_played = replay(game, refit_preview(game))
+                elif deep:
                     frames_played = replay(game, expedition_preview(game))
                 elif advanced:
                     frames_played = replay(game, pressure_preview(game))
+                elif connections:
+                    frames_played = replay(game, walkthrough(game, extras=False, before_beacon=True))
                 else:
                     frames_played = perform(game, extras=not tour, tour=tour)
                 for tick, _ in enumerate(frames_played, start=1):
-                    if chapters[-1][1] != game.room.chapter:
-                        chapters.append((frame_index, game.room.chapter))
+                    chapter = ambience_chapter(game)
+                    if chapters[-1][1] != chapter:
+                        chapters.append((frame_index, chapter))
                     cues.extend((frame_index, event) for event in cue_tracker.events(game))
                     settings_state = (game.settings_capture, game.key_label("jump")) if game.mode == "settings" else ()
                     panel = game.mode, game.room.id, game.story_index, settings_state
@@ -529,7 +572,10 @@ def record(output: Path, *, tour: bool = False, advanced: bool = False, deep: bo
         ], check=True)
         # Link only after a complete encode, with no implicit replacement.
         output.hardlink_to(final)
-    print(report(game))
+    if refit:
+        print(f"Refit showcase recorded with {game.run_ticks} gameplay ticks and {game.run_deaths} losses")
+    else:
+        print(report(game))
 
 
 def main() -> None:
@@ -544,6 +590,8 @@ def main() -> None:
     subject.add_argument("--tour", action="store_true", help="show the main route and stop before the finale")
     subject.add_argument("--advanced", action="store_true", help="show a hidden relay and all four drills")
     subject.add_argument("--deep", action="store_true", help="show the new techniques, top trials and archive reward")
+    subject.add_argument("--connections", action="store_true", help="show the connected chapters before the finale")
+    subject.add_argument("--refit", action="store_true", help="show the rebuilt main and expert routes")
     args = parser.parse_args()
     if args.command == "check":
         check()
@@ -552,7 +600,8 @@ def main() -> None:
     elif args.command == "controls-window":
         verify_controls_window()
     else:
-        record(args.output, tour=args.tour, advanced=args.advanced, deep=args.deep)
+        record(args.output, tour=args.tour, advanced=args.advanced, deep=args.deep,
+               connections=args.connections, refit=args.refit)
 
 
 if __name__ == "__main__":

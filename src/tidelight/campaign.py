@@ -18,7 +18,8 @@ else:
     import fcntl
 
 from .bindings import ACTION_LABELS, CANCEL_KEY, binding_error, decode_bindings, key_name, keys_for
-from .story import CHAPTERS, CHART_ROWS, ENDING, HIDDEN_ENDING, ORIGINAL_ROOMS, ROOMS, Dialogue, RoomSpec
+from .passage_layout import PassageLink, passage_link
+from .story import CHAPTERS, CHART_ROWS, ENDING, HIDDEN_ENDING, ORIGINAL_ROOMS, PASSAGE_DIALOGUE, ROOMS, Dialogue, RoomSpec
 from .world import DeathPose, World
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ HADAL_KEYS = frozenset(("dry-dock:core", "blind-pocket:core"))
 _KEYED_TRIALS = frozenset(("abyss-crown", "hadal-engine"))
 TRIAL_FRAGMENTS = 8
 SAVE_VERSION = 1
-TRANSITION_DURATIONS = {"room": 14, "resume": 8, "menu": 9}
+TRANSITION_DURATIONS = {"room": 14, "resume": 8, "menu": 9, "continuous": 0}
 RESUME_ACTIONS = frozenset(("jump", "dash", "left", "right", "up", "down"))
 _SETTINGS_TOGGLES = {"assist": "Assist", "reduced_motion": "Reduced motion", "muted": "Sound"}
 _SETTINGS_MENU = tuple((_SETTINGS_TOGGLES | ACTION_LABELS | {"defaults": "Restore defaults"}).items())
@@ -82,6 +83,36 @@ class VisualCue:
     tick: int
     room_id: str
     cue: "FeedbackCue"
+
+
+@dataclass(slots=True)
+class Passage:
+    source_room: RoomSpec
+    source_world: World
+    target_room: RoomSpec
+    target_world: World
+    link: PassageLink
+    duration: int
+    briefing: bool = True
+    dialogue: Dialogue = ()
+    assisted: bool = False
+    arrival_notice: str = ""
+    elapsed: int = 0
+
+    @property
+    def progress(self) -> float:
+        return self.elapsed / self.duration
+
+    @property
+    def chapter_lines(self) -> tuple[str, ...]:
+        return tuple(line for _, line in self.dialogue)
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnPoint:
+    room: RoomSpec
+    world: World
+    assisted: bool
 
 
 @dataclass(slots=True)
@@ -121,7 +152,12 @@ class Progress:
         best = data.get("best", {})
         if not isinstance(best, dict) or not all(type(ticks) is int and ticks > 0 for ticks in best.values()):
             raise ValueError("Invalid room times in save")
-        result.best = {room: ticks for room, ticks in best.items() if room in ROOM_BY_ID}
+        revisions = data.get("best_revisions", {})
+        if not isinstance(revisions, dict) or not all(type(revision) is int and revision > 0
+                                                      for revision in revisions.values()):
+            raise ValueError("Invalid room time revisions in save")
+        result.best = {room: ticks for room, ticks in best.items()
+                       if room in ROOM_BY_ID and ROOM_BY_ID[room].layout_revision == revisions.get(room, 1)}
 
         for name in ("hidden_ending", "assist", "reduced_motion", "muted"):
             value = data.get(name, False)
@@ -142,6 +178,8 @@ class Progress:
             "secrets": sorted(self.secrets),
             "briefings": sorted(self.briefings),
             "best": dict(sorted(self.best.items())),
+            "best_revisions": {room: ROOM_BY_ID[room].layout_revision for room in sorted(self.best)
+                               if room in ROOM_BY_ID and ROOM_BY_ID[room].layout_revision > 1},
             "hidden_ending": self.hidden_ending,
             "assist": self.assist,
             "reduced_motion": self.reduced_motion,
@@ -313,6 +351,7 @@ class CampaignGame:
         self.debug = False
         self.ticks = 0
         self.room_started = 0
+        self.passage: Passage | None = None
         self.visual_cues: deque[VisualCue] = deque(maxlen=128)
         self.selection = ROOM_INDEX[self.resume_id]
         self.run_ticks = 0
@@ -330,13 +369,14 @@ class CampaignGame:
         self.audio_events: tuple[str, ...] = ()
         self._message = ""
         self._message_ticks = 0
-        self._return_room = ""
+        self._return_point: ReturnPoint | None = None
         self._story_return = "play"
         self._archive_return = "title"
         self._selection_return = "title"
         self._settings_return = "title"
         self._resume_actions: frozenset[str] = frozenset()
         self._briefing_id = ""
+        self._briefing_arrival = "room"
         self._assisted_attempt = False
 
     @property
@@ -499,30 +539,76 @@ class CampaignGame:
         self._message_ticks = 0
         self._transition("select")
 
-    def _enter(self, room_id: str, *, briefing: bool = True) -> None:
+    def _enter(self, room_id: str, *, briefing: bool = True, arrival: str = "room",
+               world: World | None = None, assisted: bool = False) -> None:
         self.room = ROOM_BY_ID[room_id]
-        self.world = load_room(self.room)
+        self.world = world if world is not None else load_room(self.room)
+        self.passage = None
         self.room_started = self.ticks
         self._resume_actions = frozenset()
         self.death_pose = None
         self.death_ticks = 0
-        self.world.assist = self.progress.assist
-        self._assisted_attempt = self.progress.assist
-        if self.room.id in self.progress.fragments:
-            self.world.fragments.update(
-                (col, row) for row, line in enumerate(self.world.tiles)
-                for col, tile in enumerate(line) if tile == "*"
-            )
-        for item in self.room.items:
-            if f"{room_id}:{item.kind}" in self.progress.collectibles:
-                self.world.collected_pickups[item.kind].update(self.world.pickup_positions[item.kind])
-        self._transition("play", "room")
+        self._prepare_world(self.room, self.world)
+        self._assisted_attempt = assisted or self.progress.assist
+        self._transition("play", arrival)
         self._message_ticks = 0
         if not self.room.optional and self.progress.current != room_id:
             self.progress.current = room_id
             self._persist()
         if briefing and self.room.briefing and room_id not in self.progress.briefings:
             self._show_story(self.room.title, self.room.briefing, briefing_id=room_id)
+            self._briefing_arrival = arrival
+
+    def _prepare_world(self, room: RoomSpec, world: World) -> None:
+        world.assist = self.progress.assist
+        if room.id in self.progress.fragments:
+            world.fragments.update((col, row) for row, line in enumerate(world.tiles)
+                                   for col, tile in enumerate(line) if tile == "*")
+        for item in room.items:
+            if f"{room.id}:{item.kind}" in self.progress.collectibles:
+                world.collected_pickups[item.kind].update(world.pickup_positions[item.kind])
+
+    def _start_passage(self, room_id: str, *, return_to: ReturnPoint | None = None,
+                       arrival_notice: str = "") -> None:
+        target_room = ROOM_BY_ID[room_id]
+        target_world = return_to.world if return_to is not None else load_room(target_room)
+        self._prepare_world(target_room, target_world)
+        link = passage_link(self.room.id, room_id)
+        if link is None:
+            raise ValueError(f"No passage connects {self.room.id} to {room_id}")
+        dialogue = PASSAGE_DIALOGUE.get(room_id, ()) if room_id not in self.progress.briefings else ()
+        duration = 170 if dialogue else 76 if link.kind == "chapter" else 36
+        self.passage = Passage(
+            self.room, self.world, target_room, target_world, link, duration,
+            briefing=return_to is None, dialogue=dialogue,
+            assisted=return_to.assisted if return_to is not None else False, arrival_notice=arrival_notice,
+        )
+        self._transition("passage", "continuous")
+        if "secret" not in self.audio_events:
+            if link.kind == "chapter":
+                cue = "chapter_transfer"
+            else:
+                cue = "passage_current" if link.style == "shaft" else "bulkhead"
+            self.audio_events += (cue,)
+
+    def _advance_passage(self, pressed: Collection[str]) -> None:
+        passage = self.passage
+        assert passage is not None
+        if "back" in pressed:
+            self._transition("pause", "continuous")
+            return
+        passage.elapsed += 1
+        if passage.elapsed < passage.duration:
+            return
+
+        room_id = passage.target_room.id
+        if passage.dialogue:
+            self.progress.briefings.add(room_id)
+            self._persist()
+        self._enter(room_id, briefing=passage.briefing, arrival="continuous", world=passage.target_world,
+                    assisted=passage.assisted)
+        if passage.arrival_notice:
+            self._announce(passage.arrival_notice)
 
     def _show_story(
         self, heading: str, lines: Dialogue, *, after: str = "play", briefing_id: str = ""
@@ -541,7 +627,7 @@ class CampaignGame:
             self._briefing_id = ""
             self._persist()
         if self._story_return == "play":
-            self._resume(pressed, "room" if briefing else "resume")
+            self._resume(pressed, self._briefing_arrival if briefing else "resume")
         else:
             self._transition(self._story_return)
 
@@ -551,6 +637,8 @@ class CampaignGame:
             for room in ROOMS if room.id in self.progress.logs
             for speaker, line in room.terminal
         )
+        pages += tuple((speaker, line) for room_id, dialogue in PASSAGE_DIALOGUE.items()
+                       if room_id in self.progress.briefings for speaker, line in dialogue)
         if self.progress.hidden_ending:
             pages += (("NEREID-3", "We received your roll call. There are six of us."),)
         pages += tuple((item.title.upper(), item.note) for key, item in ARCHIVE_ITEMS.items()
@@ -565,8 +653,7 @@ class CampaignGame:
         self._transition("archive_complete")
 
     def _finish_room(self) -> None:
-        if self.room.id == COURSE_ENTRY and not self.is_unlocked(ADVANCED_ROOMS[0].id):
-            self._announce("Pressure course opened. Find it on the chart.")
+        opening_course = self.room.id == COURSE_ENTRY and not self.is_unlocked(ADVANCED_ROOMS[0].id)
         self.progress.cleared.add(self.room.id)
         ticks = self.world.elapsed_ticks
         previous = self.progress.best.get(self.room.id)
@@ -577,10 +664,14 @@ class CampaignGame:
             self.progress.hidden_ending |= hidden
             heading = "A Reply in the Dark" if hidden else "A Light for the Lost"
             self._show_story(heading, HIDDEN_ENDING if hidden else ENDING, after="win")
-        else:
-            if not self.room.optional:
-                self.progress.current = MAIN_ROOMS[ROOM_INDEX[self.room.id] + 1].id
+        elif self.room.optional:
             self._transition("room_clear")
+        else:
+            next_room = MAIN_ROOMS[ROOM_INDEX[self.room.id] + 1]
+            self.progress.current = next_room.id
+            self.audio_events = tuple(event for event in self.audio_events if event != "win")
+            notice = "Pressure course opened. Find it on the chart." if opening_course else ""
+            self._start_passage(next_room.id, arrival_notice=notice)
         self._persist()
 
     def _next_room(self) -> None:
@@ -589,15 +680,12 @@ class CampaignGame:
             if next_room is None:
                 self._select()
             else:
-                self._enter(next_room.id)
-        elif self.room.secret:
-            if self._return_room:
-                parent, self._return_room = self._return_room, ""
-                self._enter(parent, briefing=False)
-            else:
-                self._select()
+                self._start_passage(next_room.id)
+        elif self._return_point is not None:
+            parent, self._return_point = self._return_point, None
+            self._start_passage(parent.room.id, return_to=parent)
         else:
-            self._enter(MAIN_ROOMS[ROOM_INDEX[self.room.id] + 1].id)
+            self._select()
 
     def _play(self, held: Collection[str], pressed: Collection[str]) -> None:
         if "back" in pressed:
@@ -629,10 +717,10 @@ class CampaignGame:
         if self.world.won:
             self._finish_room()
         elif "secret" in self.world.events and self.room.branch:
-            self._return_room = self.room.id
+            self._return_point = ReturnPoint(self.room, self.world, self._assisted_attempt)
             self.progress.secrets.add(self.room.branch)
             self._persist()
-            self._enter(self.room.branch)
+            self._start_passage(self.room.branch)
         elif "log" in self.world.events and self.room.terminal:
             self.progress.logs.add(self.room.id)
             self._persist()
@@ -685,6 +773,8 @@ class CampaignGame:
                 pressed = self._resume_actions.union(pressed)
                 self._resume_actions = frozenset()
             self._play(held, pressed)
+        elif self.mode == "passage":
+            self._advance_passage(pressed)
         elif self.mode == "death":
             self._advance_death(pressed)
         elif self.mode == "settings":
@@ -694,7 +784,7 @@ class CampaignGame:
                 if self._archive_return == "play":
                     self._resume(pressed)
                 else:
-                    self._transition(self._archive_return)
+                    self._transition(self._archive_return, "continuous" if self._archive_return == "passage" else "menu")
         elif self.mode == "log":
             if "journal" in pressed and self.using_archive and self.collection_complete:
                 self._show_archive_reward()
@@ -711,7 +801,7 @@ class CampaignGame:
             elif "start" in pressed:
                 chosen = self.rooms[self.selection].id
                 if self.is_unlocked(chosen):
-                    self._return_room = ""
+                    self._return_point = None
                     self._enter(chosen)
                 else:
                     self._announce(self.lock_hint(chosen))
@@ -732,12 +822,14 @@ class CampaignGame:
         elif "select" in pressed or (self.mode == "win" and "start" in pressed):
             self._select()
         elif self.mode == "title" and "start" in pressed:
-            self._return_room = ""
+            self._return_point = None
             self._enter(self.resume_id)
         elif self.mode == "pause" and ("start" in pressed or "back" in pressed):
             if self.death_pose is not None:
                 self.mode = "death"
                 self.transition_ticks = 0
+            elif self.passage is not None:
+                self._transition("passage", "continuous")
             else:
                 self._resume(pressed)
         elif self.mode == "room_clear" and "start" in pressed:
