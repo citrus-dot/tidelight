@@ -192,7 +192,11 @@ class World:
 
     @property
     def in_current(self) -> bool:
-        return any(self._touched_cells(self._currents))
+        if not self._currents:
+            return False
+        player = self.player
+        cells = self._cells(player.x, player.y, player.x + player.w, player.y + player.h)
+        return any(cell in self._currents for cell in cells)
 
     @property
     def near_log_at(self) -> Cell | None:
@@ -427,13 +431,10 @@ class World:
         self.dash_ticks -= 1
         if blocked_x or blocked_y or self.dash_ticks == 0:
             dx, dy = self._dash_direction
-            self.dash_ticks = 0
+            self._end_dash()
             player.vx = 0.0 if blocked_x else dx * DASH_EXIT_SPEED_X
             if not jet:
                 player.vy = 0.0 if blocked_y else dy * DASH_EXIT_SPEED_Y
-            player._dash_cooldown = 0 if self._relay_refreshed_dash else DASH_COOLDOWN_TICKS
-            if self.assist:
-                player._dash_charge = True
             player.state = "air"
 
             if self._dash_technique in ("hyper_dash", "wave_dash") and blocked_y and not jet:
@@ -441,6 +442,12 @@ class World:
             elif self._takeoff is None:
                 self._advanced_jump_queued = False
             self._dash_technique = None
+
+    def _end_dash(self) -> None:
+        self.dash_ticks = 0
+        self.player._dash_cooldown = 0 if self._relay_refreshed_dash else DASH_COOLDOWN_TICKS
+        if self.assist:
+            self.player._dash_charge = True
 
     def _open_takeoff(self, kind: str, direction: int) -> None:
         window = ADVANCED_WINDOW_TICKS if kind in ("hyper_dash", "wave_dash") else SHORT_TAKEOFF_WINDOW_TICKS
@@ -466,10 +473,7 @@ class World:
             return False
 
         if self.dash_ticks:
-            self.dash_ticks = 0
-            player._dash_cooldown = 0 if self._relay_refreshed_dash else DASH_COOLDOWN_TICKS
-            if self.assist:
-                player._dash_charge = True
+            self._end_dash()
         if takeoff.kind == "wave_dash":
             player._dash_charge = True
             player._dash_cooldown = 0

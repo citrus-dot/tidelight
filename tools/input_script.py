@@ -1,4 +1,4 @@
-"""Expand authored input blocks into per-tick held action sets."""
+"""Build per-tick held and newly pressed action sets for scripted play."""
 
 from collections.abc import Iterable, Iterator
 
@@ -12,3 +12,11 @@ def held_frames(blocks: Iterable[tuple[int, str]]) -> Iterator[frozenset[str]]:
         held = frozenset(keys.split())
         for _ in range(ticks):
             yield held
+
+
+def input_frames(actions: Iterable[frozenset[str]]) -> Iterator[tuple[frozenset[str], frozenset[str]]]:
+    """Pair the held actions with the new presses on each logic tick."""
+    previous: frozenset[str] = frozenset()
+    for held in actions:
+        yield held, held - previous
+        previous = held

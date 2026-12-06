@@ -5,6 +5,7 @@ from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from importlib.resources import files
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -37,9 +38,9 @@ _TECHNIQUE_NAMES = {
 TECHNIQUES = frozenset(("hyper_dash", "wave_dash", "wall_bounce"))
 COURSE_ENTRY = "service"
 COURSE_FINAL = "surge-lock"
-_COURSE_NEXT = {room.id: next_room for room, next_room in zip(_TRAINING_AND_TRIALS, _TRAINING_AND_TRIALS[1:])}
+_COURSE_NEXT = {room.id: next_room for room, next_room in pairwise(_TRAINING_AND_TRIALS)}
 _COURSE_PATH = (COURSE_ENTRY, *(room.id for room in _TRAINING_AND_TRIALS))
-_COURSE_REQUIREMENTS = dict(zip(_COURSE_PATH[1:], _COURSE_PATH))
+_COURSE_REQUIREMENTS = {room_id: previous_id for previous_id, room_id in pairwise(_COURSE_PATH)}
 _REQUIRED_MOVES = {
     COURSE_FINAL: TECHNIQUES,
     "lip-work": frozenset({"coyote_jump"}),
@@ -336,10 +337,10 @@ class SaveFile:
 
 
 def load_room(room: RoomSpec | str) -> World:
-    room_id = room.id if isinstance(room, RoomSpec) else room
-    filename = f"campaign-{ROOM_BY_ID[room_id].id}.txt"
+    room = ROOM_BY_ID[room.id if isinstance(room, RoomSpec) else room]
+    filename = f"campaign-{room.id}.txt"
     world = World.from_text(files("tidelight").joinpath("data", filename).read_text(encoding="utf-8"))
-    world.required_techniques = _REQUIRED_MOVES.get(room_id, frozenset())
+    world.required_techniques = _REQUIRED_MOVES.get(room.id, frozenset())
     return world
 
 

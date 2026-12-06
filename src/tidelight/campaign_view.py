@@ -359,10 +359,6 @@ class CampaignView:
         else:
             self.canvas.blit(self._veil, area.topleft, pygame.Rect(0, 0, area.w, area.h))
 
-    @staticmethod
-    def _motion(game: CampaignViewModel) -> bool:
-        return getattr(game, "presentation_motion", not game.progress.reduced_motion)
-
     def draw(self, game: CampaignViewModel) -> pygame.Surface:
         if self._presented_room and self._presented_room != game.room.id:
             self._connected_arrival = self._mode == "passage" or game.transition_kind == "continuous"
@@ -373,7 +369,7 @@ class CampaignView:
             self._previous_mode = self._mode
             if self._previous_mode:
                 self._transition_frame.blit(self._previous_frame, (0, 0))
-                if self._previous_mode == "play" and game.mode == "archive_complete" and self._motion(game):
+                if self._previous_mode == "play" and game.mode == "archive_complete" and game.presentation_motion:
                     colors = WATERS[game.room.chapter - 1]
                     self._cues.room(self._transition_frame, game, _mix(colors.edge, PAPER, 0.24))
             self._mode = game.mode
@@ -392,14 +388,11 @@ class CampaignView:
             self._archive_reward(game)
         elif game.mode == "win":
             self._ending(game)
-        elif game.mode in {"passage", "pause", "log"} and game.passage is not None:
-            self._passage(game)
-            if game.mode == "pause":
-                self._pause(game)
-            elif game.mode == "log":
-                self._radio(game)
         else:
-            self._level(game)
+            if game.mode in {"passage", "pause", "log"} and game.passage is not None:
+                self._passage(game)
+            else:
+                self._level(game)
             if game.mode == "pause":
                 self._pause(game)
             elif game.mode == "log":
@@ -411,7 +404,7 @@ class CampaignView:
         return self.canvas
 
     def _blend_transition(self, game: CampaignViewModel) -> None:
-        if (not self._previous_mode or not self._motion(game) or game.mode in {"death", "passage"}
+        if (not self._previous_mode or not game.presentation_motion or game.mode in {"death", "passage"}
                 or self._previous_mode == "passage"):
             return
         if game.mode == "log" and self._cues.arrival(game) is not None:
@@ -480,7 +473,7 @@ class CampaignView:
 
     def _title(self, game: CampaignViewModel) -> None:
         self.canvas.blit(self._title_art, (0, 0))
-        self._lamp_light(game.ticks, self._motion(game))
+        self._lamp_light(game.ticks, game.presentation_motion)
         pygame.draw.line(self.canvas, GOLD, (17, 30), (49, 30))
         self._text("TideLight", 14, 38, font=self._wordmark)
         self._text("The missing signal", 18, 83, color=MUTED, font=self._body)
@@ -495,7 +488,7 @@ class CampaignView:
 
     def _focus(self, target: Point, game: CampaignViewModel) -> Point:
         tick = game.ticks
-        if not self._motion(game):
+        if not game.presentation_motion:
             self._focus_target = self._focus_origin = target
             return target
         fraction = max(0, min(1, (tick - self._focus_tick) / 8))
@@ -694,7 +687,7 @@ class CampaignView:
 
     def _level(self, game: CampaignViewModel) -> None:
         world = game.world
-        moving = self._motion(game)
+        moving = game.presentation_motion
         colors = self._room_scene(game.room, world, moving)
         if moving:
             self._effects(world, colors)
@@ -727,7 +720,7 @@ class CampaignView:
     def _passage(self, game: CampaignViewModel) -> None:
         passage = game.passage
         assert passage is not None
-        motion = self._motion(game)
+        motion = game.presentation_motion
         if not self._passage_view.ready(passage):
             source = self._room_scene(passage.source_room, passage.source_world, motion)
             self._cues.room(self._scene, game, _mix(source.edge, PAPER, 0.24))
@@ -1142,7 +1135,7 @@ class CampaignView:
         self._text(game.story_heading, 21, top + 6, color=MUTED, font=self._caption, width=222)
         self._text(speaker, 20, top + 19, color=BRASS, width=232)
         self._right(f"{game.story_index + 1}/{len(game.story)}", 302, top + 6)
-        drift = 0 if not self._motion(game) else game.ticks // 7
+        drift = game.ticks // 7 if game.presentation_motion else 0
         for index in range(11):
             amplitude = 1 + round(abs(sin((index + drift) * 0.9)) * (1 + index % 3))
             x = 268 + index * 3
@@ -1157,7 +1150,7 @@ class CampaignView:
         self._command("Esc", "Close", 240, footer)
 
     def _archive_reward(self, game: CampaignViewModel) -> None:
-        self._archive_art.draw(self.canvas, game.ticks - self._mode_tick, self._motion(game))
+        self._archive_art.draw(self.canvas, game.ticks - self._mode_tick, game.presentation_motion)
         pygame.draw.line(self.canvas, GOLD, (18, 19), (46, 19))
         self._text("Archive", 16, 25, font=self._head)
         self._text("complete", 16, 46, font=self._head)
@@ -1169,7 +1162,7 @@ class CampaignView:
 
     def _clear(self, game: CampaignViewModel) -> None:
         self._shade(194)
-        if self._motion(game):
+        if game.presentation_motion:
             phase = min(1, (game.ticks - self._mode_tick) / 11)
             bar = round(20 * (1 - (1 - phase) ** 2))
             if bar:
@@ -1195,7 +1188,7 @@ class CampaignView:
 
     def _ending(self, game: CampaignViewModel) -> None:
         self.canvas.blit(self._title_art, (0, 0))
-        self._lamp_light(game.ticks, self._motion(game))
+        self._lamp_light(game.ticks, game.presentation_motion)
         hidden = game.progress.hidden_ending
         if hidden:
             self._text("A reply in", 16, 21, font=self._head)

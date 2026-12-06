@@ -56,6 +56,21 @@ def test_deep_current_caps_upward_drift() -> None:
         assert world.player.vy == -CURRENT_RISE_SPEED
 
 
+def test_current_requires_overlap_at_a_tile_edge() -> None:
+    world = room((0, 10, "U"))
+    player = world.player
+    player.x = 0
+    player.y = 10 * TILE_SIZE - player.h
+    assert not world.in_current
+    player.y += 0.25
+    assert world.in_current
+
+    player.x = TILE_SIZE
+    assert not world.in_current
+    player.x -= 0.25
+    assert world.in_current
+
+
 def test_pressure_jet_launches_from_above_and_rearms_after_the_bounce() -> None:
     world = room((3, 15, "J"), spawn=(3, 8))
     advance_until(world, lambda state: "jet" in state.events)

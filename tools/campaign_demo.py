@@ -24,7 +24,7 @@ from tidelight.view import View
 from tidelight.world import TICK_HZ
 from tools.campaign_routes import ECHO_ROUTES, FRAGMENT_ROUTES, LOG_ROUTES, ROUTES, SECRET_ROUTES, Route
 from tools.connector_routes import BRANCH_CONTINUATIONS
-from tools.input_script import held_frames
+from tools.input_script import held_frames, input_frames
 
 
 Keys = frozenset[str]
@@ -282,10 +282,8 @@ def demonstrate_respawn(game: CampaignGame) -> Iterator[Keys]:
 
 
 def replay(game: CampaignGame, actions: Iterator[Keys]) -> Iterator[None]:
-    previous: Keys = frozenset()
-    for held in actions:
-        game.step(held, held - previous)
-        previous = held
+    for held, pressed in input_frames(actions):
+        game.step(held, pressed)
         yield
 
 
